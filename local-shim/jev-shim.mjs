@@ -1,26 +1,96 @@
 // jev-shim: translates the TypeSafe "System One" judgment contract
 // ({model, state, questions} -> {answers, usage, model}) into OpenAI
-// chat-completions calls against LM Studio, so jev-mcp's compatible
-// transport can run on a local model.
+// chat-completions calls against any OpenAI-compatible backend, so jev-mcp's
+// compatible transport can run on local or gateway models.
 // Contract source: @jkudish/jev-mcp/dist/provider.js + server.js validators.
+//
+// Enterprise logging: JSONL structured logs w/ rotation, business error codes
+// (JEVS-xxxx), global exception capture, /diag diagnostic endpoint.
 import http from "node:http";
-import { readFileSync } from "node:fs";
+import { readFileSync, appendFileSync, statSync, renameSync, mkdirSync } from "node:fs";
+import path from "node:path";
 
 const PORT = Number(process.env.JEV_SHIM_PORT || 8917);
 const UPSTREAM = process.env.JEV_SHIM_UPSTREAM || "http://127.0.0.1:1234/v1/chat/completions";
 const TOKEN_FILE =
   process.env.JEV_SHIM_TOKEN_FILE || "C:\\Users\\septe\\.zcode\\bin\\jev-cloud.key";
 const MODEL = process.env.JEV_SHIM_MODEL || "qwen3.8-27b@q4_k_xl";
+const MAX_TOKENS = Number(process.env.JEV_SHIM_MAX_TOKENS || 8000);
+const UPSTREAM_TIMEOUT_MS = Number(process.env.JEV_SHIM_UPSTREAM_TIMEOUT_MS || 240000);
+const PROB_TOLERANCE = 0.02;
+const LOG_DIR = process.env.JEV_SHIM_LOG_DIR || "C:\\Users\\septe\\.zcode\\jev-logs";
+const LOG_FILE = path.join(LOG_DIR, "shim.jsonl");
+const LOG_ROTATE_BYTES = Number(process.env.JEV_SHIM_LOG_ROTATE_BYTES || 5 * 1024 * 1024);
+const ERROR_LOG = path.join(LOG_DIR, "errors.jsonl"); // errors only, feeds jev-diag / issue reports
 
-// Key resolution per call: env var first, then the token file. Reading the
-// file lazily lets the user add/rotate the key without restarting the shim.
+// ── Business error codes (JEVS-xxxx) ────────────────────────────────────────
+// 0000 ok | 1xxx upstream (1001 timeout, 1002 http error, 1003 conn failure)
+// 2xxx protocol (2001 bad request, 2002 unparseable model output)
+// 3xxx config (3001 token missing) | 4xxx internal (4001 request, 4002 uncaught, 4003 rejection)
+const CODE_DESC = {
+  "JEVS-0000": "ok",
+  "JEVS-1001": "upstream timeout",
+  "JEVS-1002": "upstream http error",
+  "JEVS-1003": "upstream connection failure",
+  "JEVS-2001": "bad request",
+  "JEVS-2002": "model output unparseable",
+  "JEVS-3001": "token missing",
+  "JEVS-4001": "internal request error",
+  "JEVS-4002": "uncaught exception",
+  "JEVS-4003": "unhandled rejection",
+};
+
+// ── Structured JSONL logger with size-based rotation ────────────────────────
+const counters = { requests: 0, ok: 0, errorsByCode: {}, fallbackDefaults: 0, parseFailures: 0 };
+const lastErrors = []; // ring buffer of last 10 error records for /diag
+
+function writeLog(record) {
+  try {
+    mkdirSync(LOG_DIR, { recursive: true });
+    try {
+      if (statSync(LOG_FILE).size > LOG_ROTATE_BYTES) {
+        renameSync(LOG_FILE, LOG_FILE.replace(/\.jsonl$/, ".1.jsonl"));
+      }
+    } catch {}
+    appendFileSync(LOG_FILE, JSON.stringify(record) + "\n");
+    if (record.level === "error" || record.level === "fatal") {
+      appendFileSync(ERROR_LOG, JSON.stringify(record) + "\n");
+      lastErrors.push(record);
+      if (lastErrors.length > 10) lastErrors.shift();
+    }
+  } catch {} // logging must never take the sidecar down
+}
+
+let reqSeq = 0;
+function log(level, code, msg, extra = {}) {
+  writeLog({
+    ts: new Date().toISOString(),
+    level, code,
+    desc: CODE_DESC[code] || "",
+    msg: String(msg).slice(0, 400),
+    ...extra,
+  });
+}
+
+// Global exception capture: keep the sidecar alive, record and continue.
+process.on("uncaughtException", (err) => {
+  log("fatal", "JEVS-4002", err?.stack || String(err), { uptime_s: Math.round(process.uptime()) });
+});
+process.on("unhandledRejection", (reason) => {
+  log("fatal", "JEVS-4003", reason?.stack || String(reason), { uptime_s: Math.round(process.uptime()) });
+});
+
+const clamp01 = (v) => Math.min(1, Math.max(0, Number(v)));
+const isFiniteNum = (v) => typeof v === "number" && Number.isFinite(v);
+
+// Key resolution per call: env var first, then the token file (.env aware).
+// Reading lazily lets the user add/rotate the key without restarting the shim.
 function upstreamToken() {
   if (process.env.JEV_SHIM_TOKEN) return process.env.JEV_SHIM_TOKEN;
   try {
     const raw = readFileSync(TOKEN_FILE, "utf8");
     const t = raw.trim();
     if (!t.includes("=")) return t; // plain single-line key file
-    // .env style: prefer JEV_SHIM_TOKEN_VAR, else first key/token-looking entry
     const wanted = (process.env.JEV_SHIM_TOKEN_VAR || "").toLowerCase();
     let firstMatch = "";
     for (const line of t.split(/\r?\n/)) {
@@ -32,16 +102,13 @@ function upstreamToken() {
       if (wanted && k === wanted) return v;
       if (!firstMatch && /(api_?key|^key$|token)/i.test(k)) firstMatch = v;
     }
+    if (!firstMatch) log("warn", "JEVS-3001", `no token-like entry in ${TOKEN_FILE}`);
     return firstMatch;
   } catch {
+    log("warn", "JEVS-3001", `token file missing: ${TOKEN_FILE}`);
     return "";
   }
 }
-const MAX_TOKENS = Number(process.env.JEV_SHIM_MAX_TOKENS || 8000);
-const PROB_TOLERANCE = 0.02;
-
-const clamp01 = (v) => Math.min(1, Math.max(0, Number(v)));
-const isFiniteNum = (v) => typeof v === "number" && Number.isFinite(v);
 
 function renderQuestion(id, q) {
   if (!q || typeof q !== "object") return null;
@@ -135,7 +202,7 @@ function extractJson(text) {
 // unrecoverable (missing answers surface as invalid_response upstream — fail closed).
 // stats.fallbackDefaults counts arbitrary default substitutions (e.g. score
 // confidence -> 0.5): each one is a silent repair of a malformed model answer
-// and a quality smell the caller should see (exposed via shim_meta).
+// and a quality smell the caller should see (exposed via shim_meta + logs).
 function normalizeAnswers(raw, questions, stats) {
   const out = {};
   const src = raw && typeof raw === "object" && raw.answers && typeof raw.answers === "object" ? raw.answers : raw;
@@ -147,7 +214,6 @@ function normalizeAnswers(raw, questions, stats) {
       const keys = Object.keys(q.criteria ?? {});
       if (!a || typeof a !== "object") continue;
       const probsIn = a.probabilities && typeof a.probabilities === "object" ? a.probabilities : {};
-      // Fill missing keys with a small floor, then renormalize to an exact simplex.
       const rawProbs = keys.map((k) => (isFiniteNum(probsIn[k]) && probsIn[k] >= 0 ? probsIn[k] : 0.001));
       const sum = rawProbs.reduce((x, y) => x + y, 0);
       if (!(sum > 0)) continue;
@@ -157,7 +223,6 @@ function normalizeAnswers(raw, questions, stats) {
       });
       let choice = typeof a.choice === "string" && keys.includes(a.choice) ? a.choice : null;
       if (!choice) choice = keys.reduce((best, k) => (probabilities[k] > probabilities[best] ? k : best), keys[0]);
-      // Guarantee the argmax invariant the validator enforces.
       const maxP = Math.max(...Object.values(probabilities));
       if (probabilities[choice] < maxP) {
         choice = keys.reduce((best, k) => (probabilities[k] > probabilities[best] ? k : best), keys[0]);
@@ -180,28 +245,44 @@ function normalizeAnswers(raw, questions, stats) {
   return out;
 }
 
-async function callUpstream(system, user) {
-  const resp = await fetch(UPSTREAM, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${upstreamToken()}` },
-    signal: AbortSignal.timeout(Number(process.env.JEV_SHIM_UPSTREAM_TIMEOUT_MS || 240000)),
-    body: JSON.stringify({
-      model: MODEL,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-      temperature: 0,
-      max_tokens: MAX_TOKENS,
-    }),
-  });
+async function callUpstream(system, user, reqId) {
+  const t0 = Date.now();
+  let resp;
+  try {
+    resp = await fetch(UPSTREAM, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${upstreamToken()}` },
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      body: JSON.stringify({
+        model: MODEL,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        temperature: 0,
+        max_tokens: MAX_TOKENS,
+      }),
+    });
+  } catch (err) {
+    const timeout = err?.name === "TimeoutError" || /timeout/i.test(String(err));
+    log("error", timeout ? "JEVS-1001" : "JEVS-1003", String(err?.message || err), { req_id: reqId, latency_ms: Date.now() - t0 });
+    const e = new Error(timeout ? `upstream timeout after ${UPSTREAM_TIMEOUT_MS}ms` : `upstream connection failed: ${String(err?.message || err).slice(0, 200)}`);
+    e.code = timeout ? "JEVS-1001" : "JEVS-1003";
+    throw e;
+  }
   if (!resp.ok) {
     const t = await resp.text().catch(() => "");
-    throw new Error(`upstream ${resp.status}: ${t.slice(0, 200)}`);
+    log("error", "JEVS-1002", `upstream ${resp.status}`, { req_id: reqId, latency_ms: Date.now() - t0, body: t.slice(0, 200) });
+    const e = new Error(`upstream ${resp.status}: ${t.slice(0, 200)}`);
+    e.code = "JEVS-1002";
+    throw e;
   }
   const body = await resp.json();
-  const content = body.choices?.[0]?.message?.content ?? "";
-  return { content, usage: body.usage ?? {} };
+  log("info", "JEVS-0000", "upstream answered", {
+    req_id: reqId, latency_ms: Date.now() - t0,
+    in_tokens: body.usage?.prompt_tokens ?? 0, out_tokens: body.usage?.completion_tokens ?? 0,
+  });
+  return { content: body.choices?.[0]?.message?.content ?? "", usage: body.usage ?? {} };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -210,15 +291,36 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({ ok: true, shim: "jev-shim", model: MODEL }));
     return;
   }
+  if (req.method === "GET" && req.url === "/diag") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify(
+        {
+          shim: "jev-shim", model: MODEL, upstream: UPSTREAM,
+          uptime_s: Math.round(process.uptime()),
+          counters: { ...counters },
+          codes: CODE_DESC,
+          last_errors: lastErrors,
+          log_file: LOG_FILE,
+        },
+        null,
+        1,
+      ),
+    );
+    return;
+  }
   if (req.method !== "POST") {
     res.writeHead(405).end();
     return;
   }
+  const reqId = `r${++reqSeq}-${Date.now().toString(36)}`;
+  counters.requests++;
   const chunks = [];
   let size = 0;
   for await (const c of req) {
     size += c.length;
     if (size > 2_000_000) {
+      log("warn", "JEVS-2001", `body too large (${size}B)`, { req_id: reqId });
       res.writeHead(413).end();
       return;
     }
@@ -228,15 +330,18 @@ const server = http.createServer(async (req, res) => {
   try {
     input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
+    log("warn", "JEVS-2001", "invalid JSON body", { req_id: reqId });
     res.writeHead(400).end();
     return;
   }
   const state = input.state;
   const questions = input.questions;
   if (!questions || typeof questions !== "object") {
+    log("warn", "JEVS-2001", "missing questions object", { req_id: reqId });
     res.writeHead(400).end();
     return;
   }
+  const t0 = Date.now();
   try {
     // Batch by type: choice/score tolerate batching well; noul degrades to
     // placeholder values when mixed, so each noul question gets its own call.
@@ -261,30 +366,46 @@ const server = http.createServer(async (req, res) => {
       while (idx < jobs.length) {
         const job = jobs[idx++];
         const { system, user } = buildPrompt(state, job.questions);
-        const { content, usage } = await callUpstream(system, user);
+        const { content, usage } = await callUpstream(system, user, reqId);
         inTok += isFiniteNum(usage.prompt_tokens) ? usage.prompt_tokens : 0;
         outTok += isFiniteNum(usage.completion_tokens) ? usage.completion_tokens : 0;
         const parsed = extractJson(content);
-        if (!parsed) stats.parseFailures++;
+        if (!parsed) {
+          stats.parseFailures++;
+          counters.parseFailures++;
+          log("warn", "JEVS-2002", "model output unparseable", { req_id: reqId, raw_head: content.slice(0, 120) });
+        }
         Object.assign(answers, normalizeAnswers(parsed, job.questions, stats));
       }
     };
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, worker));
+    counters.fallbackDefaults += stats.fallbackDefaults;
+    counters.ok++;
+    log("info", "JEVS-0000", "judgment batch done", {
+      req_id: reqId, latency_ms: Date.now() - t0,
+      questions_in: Object.keys(questions).length, answers_out: Object.keys(answers).length,
+      fallback_defaults: stats.fallbackDefaults, parse_failures: stats.parseFailures,
+      in_tokens: inTok, out_tokens: outTok,
+    });
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(
       JSON.stringify({
         answers,
         usage: { input_tokens: inTok, output_tokens: outTok },
         model: MODEL,
-        shim_meta: { fallback_defaults: stats.fallbackDefaults, parse_failures: stats.parseFailures },
+        shim_meta: { fallback_defaults: stats.fallbackDefaults, parse_failures: stats.parseFailures, req_id: reqId },
       }),
     );
   } catch (err) {
+    const code = err?.code || "JEVS-4001";
+    counters.errorsByCode[code] = (counters.errorsByCode[code] || 0) + 1;
+    log("error", code, err?.message || String(err), { req_id: reqId, latency_ms: Date.now() - t0 });
     res.writeHead(502, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: String(err?.message || err).slice(0, 300) }));
+    res.end(JSON.stringify({ error: String(err?.message || err).slice(0, 300), code }));
   }
 });
 
 server.listen(PORT, "127.0.0.1", () => {
-  console.log(`[jev-shim] listening on http://127.0.0.1:${PORT} -> ${UPSTREAM} (${MODEL})`);
+  log("info", "JEVS-0000", "listening", { port: PORT, upstream: UPSTREAM, model: MODEL });
+  console.log(`[jev-shim] listening on http://127.0.0.1:${PORT} -> ${UPSTREAM} (${MODEL}) | logs: ${LOG_FILE}`);
 });

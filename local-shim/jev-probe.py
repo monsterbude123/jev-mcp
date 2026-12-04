@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 
-LAUNCHER = r"C:\Users\septe\.zcode\bin\jev-local-launcher.mjs"
+LAUNCHER = r"D:\workspace\ai-plugins\zcode\jev-mcp\local-shim\jev-local-launcher.mjs"
 ENV = {
     "JEV_PROVIDER": "compatible",
     "JEV_API_BASE_URL": "http://127.0.0.1:8917/",
