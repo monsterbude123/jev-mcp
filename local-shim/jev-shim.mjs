@@ -41,7 +41,7 @@ const CODE_DESC = {
 };
 
 // ── Structured JSONL logger with size-based rotation ────────────────────────
-const counters = { requests: 0, ok: 0, errorsByCode: {}, fallbackDefaults: 0, parseFailures: 0 };
+const counters = { requests: 0, ok: 0, errorsByCode: {}, fallbackDefaults: 0, parseFailures: 0, knowledgeMode: 0 };
 const lastErrors = []; // ring buffer of last 10 error records for /diag
 
 function writeLog(record) {
@@ -342,6 +342,13 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   const t0 = Date.now();
+  // Judgment mode gate: no evidence fields -> the model judges from its own
+  // prior knowledge. Verdicts in this mode are plausible-sounding priors, not
+  // evidence-grounded facts, so every response carries an explicit warning.
+  const hasEvidence =
+    state && typeof state === "object" &&
+    Boolean(state.context || state.evidence || state.claims || state.documents || state.diff);
+  if (!hasEvidence) counters.knowledgeMode++;
   try {
     // Batch by type: choice/score tolerate batching well; noul degrades to
     // placeholder values when mixed, so each noul question gets its own call.
@@ -393,7 +400,15 @@ const server = http.createServer(async (req, res) => {
         answers,
         usage: { input_tokens: inTok, output_tokens: outTok },
         model: MODEL,
-        shim_meta: { fallback_defaults: stats.fallbackDefaults, parse_failures: stats.parseFailures, req_id: reqId },
+        shim_meta: {
+          fallback_defaults: stats.fallbackDefaults,
+          parse_failures: stats.parseFailures,
+          req_id: reqId,
+          mode: hasEvidence ? "evidence-strict" : "knowledge-prior",
+          warning: hasEvidence
+            ? undefined
+            : "knowledge mode: no evidence in state — verdicts reflect the model's prior, not verified facts. For private-system questions, provide evidence via jev_verify instead.",
+        },
       }),
     );
   } catch (err) {
