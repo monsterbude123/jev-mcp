@@ -14,9 +14,13 @@ LOG_DIR = os.environ.get("JEV_SHIM_LOG_DIR", os.path.expanduser(r"~\.zcode\jev-l
 SHIM = os.environ.get("JEV_SHIM_URL", "http://127.0.0.1:8917/")
 
 
+# Loopback must bypass system proxies (registry proxies route 127.0.0.1
+# through e.g. :10808 and fail intermittently).
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 def fetch_diag():
     try:
-        with urllib.request.urlopen(SHIM + "diag", timeout=10) as r:
+        with OPENER.open(SHIM + "diag", timeout=10) as r:
             return json.load(r)
     except Exception as e:
         return {"error": f"shim /diag 不可达: {e}"}

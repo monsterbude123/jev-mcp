@@ -22,6 +22,11 @@ const LOG_DIR = process.env.JEV_SHIM_LOG_DIR || "C:\\Users\\septe\\.zcode\\jev-l
 const LOG_FILE = path.join(LOG_DIR, "shim.jsonl");
 const LOG_ROTATE_BYTES = Number(process.env.JEV_SHIM_LOG_ROTATE_BYTES || 5 * 1024 * 1024);
 const ERROR_LOG = path.join(LOG_DIR, "errors.jsonl"); // errors only, feeds jev-diag / issue reports
+// Audit trail: full judgment pairs (questions/answers, state capped) for
+// post-hoc quality analysis (jev-audit.py). Stays local; disable with JEV_SHIM_AUDIT=0.
+const AUDIT_ENABLED = process.env.JEV_SHIM_AUDIT !== "0";
+const AUDIT_FILE = path.join(LOG_DIR, "audit.jsonl");
+const AUDIT_STATE_CAP = 20000;
 
 // ── Business error codes (JEVS-xxxx) ────────────────────────────────────────
 // 0000 ok | 1xxx upstream (1001 timeout, 1002 http error, 1003 conn failure)
@@ -388,6 +393,24 @@ const server = http.createServer(async (req, res) => {
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, worker));
     counters.fallbackDefaults += stats.fallbackDefaults;
     counters.ok++;
+    if (AUDIT_ENABLED) {
+      try {
+        mkdirSync(LOG_DIR, { recursive: true });
+        const capped =
+          typeof state === "object" && state !== null
+            ? JSON.parse(JSON.stringify(state, (k, v) => (typeof v === "string" && v.length > AUDIT_STATE_CAP ? v.slice(0, AUDIT_STATE_CAP) + "…[capped]" : v)))
+            : state ?? null;
+        appendFileSync(
+          AUDIT_FILE,
+          JSON.stringify({
+            ts: new Date().toISOString(), req_id: reqId, mode: hasEvidence ? "evidence-strict" : "knowledge-prior",
+            upstream_model: MODEL, state: capped, questions, answers,
+            shim_meta: { fallback_defaults: stats.fallbackDefaults, parse_failures: stats.parseFailures },
+            latency_ms: Date.now() - t0,
+          }) + "\n",
+        );
+      } catch {} // audit must never break the judgment path
+    }
     log("info", "JEVS-0000", "judgment batch done", {
       req_id: reqId, latency_ms: Date.now() - t0,
       questions_in: Object.keys(questions).length, answers_out: Object.keys(answers).length,
