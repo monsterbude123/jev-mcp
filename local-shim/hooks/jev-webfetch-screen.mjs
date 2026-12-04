@@ -34,6 +34,7 @@ async function main() {
   try {
     payload = JSON.parse(await readStdin());
   } catch {
+    log({ event: "invoked", parse: "payload-unparsable" });
     process.exit(0); // unparsable payload: never block on guard errors
   }
   const url = payload?.tool_input?.url || "unknown";
@@ -42,7 +43,9 @@ async function main() {
   if (typeof resp?.content === "string") content = resp.content;
   else if (Array.isArray(resp?.content)) {
     content = resp.content.map((c) => (typeof c === "string" ? c : c?.text || "")).join("\n");
-  } else if (typeof resp === "string") content = resp;
+  } else if (typeof resp?.result === "string") content = resp.result; // ZCode WebFetch: {url, status, result, ...}
+  else if (typeof resp === "string") content = resp;
+  log({ event: "invoked", url, content_len: content.length });
   if (!content || content.length < 40) process.exit(0); // nothing worth screening
 
   const body = {
