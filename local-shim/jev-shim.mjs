@@ -379,19 +379,25 @@ async function callUpstream(system, user, reqId) {
   const t0 = Date.now();
   let resp;
   try {
+    const body = {
+      model: MODEL,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: user },
+      ],
+      temperature: 0,
+      max_tokens: MAX_TOKENS,
+    };
+    // Some reasoning models spend the whole token budget on thinking and return no content.
+    // Set JEV_SHIM_REASONING_EFFORT (e.g. "none") to turn that off; unset = don't send the field.
+    if (process.env.JEV_SHIM_REASONING_EFFORT) {
+      body.reasoning_effort = process.env.JEV_SHIM_REASONING_EFFORT;
+    }
     resp = await fetch(UPSTREAM, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${upstreamToken()}` },
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-      body: JSON.stringify({
-        model: MODEL,
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: user },
-        ],
-        temperature: 0,
-        max_tokens: MAX_TOKENS,
-      }),
+      body: JSON.stringify(body),
     });
   } catch (err) {
     const timeout = err?.name === "TimeoutError" || /timeout/i.test(String(err));

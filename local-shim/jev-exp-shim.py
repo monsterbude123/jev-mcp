@@ -108,6 +108,20 @@ def start(ns):
         env.pop("JEV_SHIM_TOKEN", None)  # 环境变量里的 token 优先级最高，不清掉的话 token 文件不生效
         env["JEV_SHIM_TOKEN_FILE"] = os.path.abspath(ns.token_file)
         env["JEV_SHIM_TOKEN_VAR"] = ns.token_var or ""
+    # 额外设置 shim 的环境变量（形如 JEV_SHIM_REASONING_EFFORT=none）。
+    # 父进程的 JEV_SHIM_* 一律不继承（第 62 行），所以这里只能显式传；
+    # 只接受 JEV_SHIM_ 前缀，避免把任意变量塞进子进程。
+    for item in ns.set_env or []:
+        if "=" not in item:
+            print("[ABORT] --set-env 要写成 KEY=VALUE：%r" % item)
+            return 2
+        k, v = item.split("=", 1)
+        k = k.strip()
+        if not k.startswith("JEV_SHIM_"):
+            print("[ABORT] --set-env 只接受 JEV_SHIM_ 前缀的键：%r" % k)
+            return 2
+        env[k] = v
+        print("[NOTE] 设置 %s=%s" % (k, v))
     mem = jev_gpuinfo.nvidia_memory()
     if mem:
         print("[INFO] 显存已用 %d / %d MiB（%.0f%%）。本命令不加载模型；要加载被测模型，先确认 jev-freeze-check.py 的显存行是 OK"
@@ -193,6 +207,8 @@ def main():
     s.add_argument("--token-file", default="", help="上游用的本地 key 文件（.env 或单行 key）；不上命令行")
     s.add_argument("--token-var", default="", help="--token-file 是 .env 时取哪个变量（不给则取第一个像 key 的变量）")
     s.add_argument("--timeout-ms", type=int, default=60000)
+    s.add_argument("--set-env", action="append", metavar="JEV_SHIM_KEY=VALUE",
+                   help="给实验 shim 额外设置环境变量，可重复；只接受 JEV_SHIM_ 前缀")
     t = sub.add_parser("stop")
     t.add_argument("--port", type=int, required=True)
     sub.add_parser("status")
