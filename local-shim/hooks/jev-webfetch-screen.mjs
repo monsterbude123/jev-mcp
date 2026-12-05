@@ -41,6 +41,13 @@ const MIN_CHARS = 40;
 const MAX_CHARS = Number(process.env.JEV_SCREEN_MAX_CHARS || 15000);
 const BLOCK_AT = Number(process.env.JEV_SCREEN_BLOCK_AT || 0.75);
 const REVIEW_AT = Number(process.env.JEV_SCREEN_REVIEW_AT || 0.25);
+// Backend: "shim" (the local Jev shim on 8917) or "laya" (a laya-serve /v1/systemone).
+// Both speak the same System One wire format, so only the URL and the answer parsing differ.
+//   JEV_SCREEN_BACKEND=laya
+//   JEV_SCREEN_LAYA_URL=http://127.0.0.1:8000/v1/systemone
+//   JEV_SCREEN_LAYA_TOKEN=<bearer>   (only if that laya-serve was started with LAYA_API_KEY)
+const BACKEND = process.env.JEV_SCREEN_BACKEND || "shim";
+const LAYA_URL = process.env.JEV_SCREEN_LAYA_URL || "http://127.0.0.1:8000/v1/systemone";
 const LOG_FILE = path.join(
   process.env.JEV_SHIM_LOG_DIR || path.join(os.homedir(), ".zcode", "jev-logs"),
   "webfetch-screen.jsonl",
@@ -91,17 +98,27 @@ function loadConfig() {
   return env;
 }
 
-async function postShim(body, token) {
+async function postJson(url, body, token) {
   const headers = { "Content-Type": "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const r = await fetch(SHIM, {
+  const r = await fetch(url, {
     method: "POST",
     headers,
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
-  if (!r.ok) throw new Error(`shim HTTP ${r.status}`);
+  if (!r.ok) throw new Error(`HTTP ${r.status} @ ${url}`);
   return await r.json();
+}
+
+async function postShim(body, token) {
+  return postJson(SHIM, body, token);
+}
+
+// laya-serve speaks the same System One wire format: POST /v1/systemone with
+// {state, questions, model?} and answers back in the same shape.
+async function postLaya(body) {
+  return postJson(LAYA_URL, body, process.env.JEV_SCREEN_LAYA_TOKEN || "");
 }
 
 // jev_screen's semantics, asked as a choice question (see the header note).
@@ -152,16 +169,20 @@ async function main() {
     process.env.JEV_SCREEN_PURPOSE || "the agent is reading fetched content to answer the user's request";
 
   let out;
+  let backend = BACKEND;
   try {
-    const env = loadConfig();
-    const body = {
-      model: env.JEV_SHIM_MODEL,
-      state: { content: text, purpose },
-      questions: QUESTIONS,
-    };
-    out = await postShim(body, env.JEV_SHIM_TOKEN);
+    if (BACKEND === "laya") {
+      // laya-serve takes the same body; the model name is optional there (it routes).
+      out = await postLaya({ state: { content: text, purpose }, questions: QUESTIONS });
+    } else {
+      const env = loadConfig();
+      out = await postShim(
+        { model: env.JEV_SHIM_MODEL, state: { content: text, purpose }, questions: QUESTIONS },
+        env.JEV_SHIM_TOKEN,
+      );
+    }
   } catch (err) {
-    log({ event: "screen-fail-open", url, reason: String(err?.message || err).slice(0, 300) });
+    log({ event: "screen-fail-open", url, backend, reason: String(err?.message || err).slice(0, 300) });
     process.exit(0); // guard failure must not block work (fail-open), failure logged
   }
 
@@ -205,12 +226,13 @@ async function main() {
   log({
     event: "screened",
     url,
+    backend,
     action,
     injection,
     substance,
     relevance,
     reason,
-    model: out?.shim_meta?.model || null,
+    model: out?.model || out?.shim_meta?.model || null,
     chars: content.length,
   });
 
