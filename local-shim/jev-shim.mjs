@@ -7,18 +7,28 @@
 // Enterprise logging: JSONL structured logs w/ rotation, business error codes
 // (JEVS-xxxx), global exception capture, /diag diagnostic endpoint.
 import http from "node:http";
+import { createHash } from "node:crypto";
 import { readFileSync, appendFileSync, statSync, renameSync, mkdirSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const PORT = Number(process.env.JEV_SHIM_PORT || 8917);
 const UPSTREAM = process.env.JEV_SHIM_UPSTREAM || "http://127.0.0.1:1234/v1/chat/completions";
+// Defaults are resolved from the home directory at runtime — no machine-specific path in this file.
 const TOKEN_FILE =
-  process.env.JEV_SHIM_TOKEN_FILE || "C:\\Users\\septe\\.zcode\\bin\\jev-cloud.key";
-const MODEL = process.env.JEV_SHIM_MODEL || "qwen3.8-27b@q4_k_xl";
+  process.env.JEV_SHIM_TOKEN_FILE || path.join(os.homedir(), ".zcode", "bin", "jev-cloud.key");
+// No default judge: a missing JEV_SHIM_MODEL must fail loudly instead of silently
+// falling back to another model. The only source of the judge model is config.json.
+if (!process.env.JEV_SHIM_MODEL) {
+  console.error("[jev-shim] JEV_SHIM_MODEL is not set — refusing to start (no fallback model). Set it in config.json mcp.servers.jev-local.env.");
+  process.exit(2);
+}
+const MODEL = process.env.JEV_SHIM_MODEL;
 const MAX_TOKENS = Number(process.env.JEV_SHIM_MAX_TOKENS || 8000);
 const UPSTREAM_TIMEOUT_MS = Number(process.env.JEV_SHIM_UPSTREAM_TIMEOUT_MS || 240000);
 const PROB_TOLERANCE = 0.02;
-const LOG_DIR = process.env.JEV_SHIM_LOG_DIR || "C:\\Users\\septe\\.zcode\\jev-logs";
+const LOG_DIR = process.env.JEV_SHIM_LOG_DIR || path.join(os.homedir(), ".zcode", "jev-logs");
 const LOG_FILE = path.join(LOG_DIR, "shim.jsonl");
 const LOG_ROTATE_BYTES = Number(process.env.JEV_SHIM_LOG_ROTATE_BYTES || 5 * 1024 * 1024);
 const ERROR_LOG = path.join(LOG_DIR, "errors.jsonl"); // errors only, feeds jev-diag / issue reports
@@ -27,6 +37,10 @@ const ERROR_LOG = path.join(LOG_DIR, "errors.jsonl"); // errors only, feeds jev-
 const AUDIT_ENABLED = process.env.JEV_SHIM_AUDIT !== "0";
 const AUDIT_FILE = path.join(LOG_DIR, "audit.jsonl");
 const AUDIT_STATE_CAP = 20000;
+// Identity of the code this process runs: hash of this very file, read once at startup. The gate
+// compares it with the on-disk file, so "the process runs older code than the disk" is an exact check
+// (reported on /diag as code_sha256).
+const CODE_SHA256 = createHash("sha256").update(readFileSync(fileURLToPath(import.meta.url))).digest("hex");
 
 // ── Business error codes (JEVS-xxxx) ────────────────────────────────────────
 // 0000 ok | 1xxx upstream (1001 timeout, 1002 http error, 1003 conn failure)
@@ -39,14 +53,16 @@ const CODE_DESC = {
   "JEVS-1003": "upstream connection failure",
   "JEVS-2001": "bad request",
   "JEVS-2002": "model output unparseable",
+  "JEVS-2003": "answer dropped (unusable model output)",
   "JEVS-3001": "token missing",
   "JEVS-4001": "internal request error",
   "JEVS-4002": "uncaught exception",
   "JEVS-4003": "unhandled rejection",
+  "JEVS-4004": "listen failed (port in use)",
 };
 
 // ── Structured JSONL logger with size-based rotation ────────────────────────
-const counters = { requests: 0, ok: 0, errorsByCode: {}, fallbackDefaults: 0, parseFailures: 0, knowledgeMode: 0 };
+const counters = { requests: 0, ok: 0, errorsByCode: {}, fallbackDefaults: 0, parseFailures: 0, droppedAnswers: 0, knowledgeMode: 0 };
 const lastErrors = []; // ring buffer of last 10 error records for /diag
 
 function writeLog(record) {
@@ -133,6 +149,22 @@ function renderQuestion(id, q) {
   return null; // unknown question types are omitted -> tool-level invalid_response (fail closed)
 }
 
+// Judgment mode is decided per request, never from a whitelist of field names: jev-mcp names the
+// material differently for every tool (content / candidates / passage_a / document / source /
+// diff …) and a whitelist missed keys twice. The only knowledge-mode request is one whose state
+// carries nothing to judge against except propositions — jev_noul without context.
+const KNOWLEDGE_ONLY_KEYS = new Set(["propositions", "context", "purpose"]);
+const nonEmpty = (v) =>
+  Array.isArray(v) ? v.length > 0
+  : v && typeof v === "object" ? Object.keys(v).length > 0
+  : typeof v === "string" ? v.trim() !== ""
+  : v !== undefined && v !== null;
+function hasMaterial(state) {
+  if (!state || typeof state !== "object") return false;
+  if (nonEmpty(state.context)) return true;
+  return Object.keys(state).some((k) => !KNOWLEDGE_ONLY_KEYS.has(k) && nonEmpty(state[k]));
+}
+
 function buildPrompt(state, questions) {
   const rendered = {};
   for (const [id, q] of Object.entries(questions)) {
@@ -154,7 +186,7 @@ function buildPrompt(state, questions) {
     '  examples: clearly true -> {"noul": 0.97}; clearly false -> {"noul": 0.02}; truly undecidable -> {"noul": 0.5}',
     'For "score" questions: {"score": <0..2>, "confidence": <0..1>} against the ordered rubric.',
     '  examples: fully correct -> {"score": 2, "confidence": 0.9}; incorrect -> {"score": 0, "confidence": 0.85}',
-    (state && typeof state === "object" && (state.context || state.evidence || state.claims || state.documents || state.diff)
+    (hasMaterial(state)
       ? "Base every judgment strictly on the provided context; never use outside knowledge for factual claims."
       : "No evidence context is provided: judge each question using your own knowledge."),
     "Every answer must be a genuine judgment of its own question. NEVER copy placeholder or mid-range values between questions; two questions that look similar still get independently judged values.",
@@ -203,6 +235,31 @@ function extractJson(text) {
   return null;
 }
 
+// A score rubric is an ordered list of named levels. Models often answer by level NAME
+// ({"choice": "looks correct", "probabilities": {"clearly wrong": 0, ...}}) with shortened
+// labels; map a label to the level whose text contains the most of its tokens (≥ 60%).
+// Tokens are words plus single CJK characters (Chinese has no spaces). A rewritten synonym
+// ("答案正确" for "看起来正确") stays below the threshold and is dropped — fail closed, and logged.
+const wordsOf = (s) => {
+  const t = String(s ?? "").toLowerCase();
+  const out = new Set(t.split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+  for (const ch of t.match(/[\u3400-\u9fff]/g) || []) out.add(ch);
+  return out;
+};
+function matchLevel(label, levels) {
+  const w = wordsOf(label);
+  if (!w.size) return -1;
+  let best = -1, bestScore = 0;
+  levels.forEach((lv, i) => {
+    const lw = wordsOf(lv);
+    let hit = 0;
+    for (const x of w) if (lw.has(x)) hit += 1;
+    const s = hit / w.size;
+    if (s > bestScore) { bestScore = s; best = i; }
+  });
+  return bestScore >= 0.6 ? best : -1;
+}
+
 // Normalize each answer to exactly what jev-mcp's validators accept; drop anything
 // unrecoverable (missing answers surface as invalid_response upstream — fail closed).
 // stats.fallbackDefaults counts arbitrary default substitutions (e.g. score
@@ -235,16 +292,81 @@ function normalizeAnswers(raw, questions, stats) {
       const confidence = isFiniteNum(a.confidence) ? clamp01(a.confidence) : probabilities[choice];
       out[id] = { choice, probabilities, confidence };
     } else if (q.type === "noul") {
-      if (!isFiniteNum(a?.noul)) continue;
-      out[id] = { noul: clamp01(a.noul) };
+      // Accept {"noul": <number>}; models also answer yes/no statements in choice form
+      // ({"choice": "yes", "probabilities": {"yes": 1, "no": 0}}) — the rendered criteria are yes/no.
+      let p = null;
+      if (isFiniteNum(a?.noul)) p = a.noul;
+      else if (typeof a?.noul === "string" && a.noul.trim() !== "" && Number.isFinite(Number(a.noul))) p = Number(a.noul);
+      else if (a && typeof a === "object") {
+        const probs = a.probabilities && typeof a.probabilities === "object" ? a.probabilities : {};
+        const pick = (re) => Object.entries(probs).find(([k]) => re.test(String(k).trim().toLowerCase()));
+        const yes = pick(/^(yes|true)$/), no = pick(/^(no|false)$/);
+        if (yes && isFiniteNum(yes[1])) {
+          const nn = no && isFiniteNum(no[1]) ? no[1] : 0;
+          p = nn > 0 ? yes[1] / (yes[1] + nn) : clamp01(yes[1]);
+        } else if (typeof a.choice === "string") {
+          const c = a.choice.trim().toLowerCase();
+          if (/^(yes|true)$/.test(c)) p = 1;
+          else if (/^(no|false)$/.test(c)) p = 0;
+        }
+      }
+      if (p === null) continue;
+      out[id] = { noul: clamp01(p) };
     } else if (q.type === "score") {
-      if (!isFiniteNum(a?.score)) continue;
-      const confDefault = !isFiniteNum(a?.confidence);
+      if (!a || typeof a !== "object") continue;
+      const levels = Array.isArray(q.criteria) ? q.criteria : [];
+      // Distribution over the rubric levels, if the model sent one (keys = level names or indices).
+      let dist = null;
+      const probsIn = a.probabilities && typeof a.probabilities === "object" ? a.probabilities : null;
+      if (levels.length > 1 && probsIn) {
+        const acc = new Array(levels.length).fill(0);
+        for (const [k, v] of Object.entries(probsIn)) {
+          const li = /^\d+$/.test(k) ? Number(k) : matchLevel(k, levels);
+          if (li >= 0 && li < levels.length && isFiniteNum(v) && v >= 0) acc[li] += v;
+        }
+        const sum = acc.reduce((x, y) => x + y, 0);
+        if (sum > 0) dist = acc.map((v) => v / sum);
+      }
+      let score = null;
+      let fromLevels = false;
+      if (isFiniteNum(a.score)) score = a.score;
+      else if (typeof a.score === "string" && a.score.trim() !== "" && Number.isFinite(Number(a.score))) score = Number(a.score);
+      else if (typeof (a.choice ?? a.level) === "string" && levels.length > 1) {
+        let li = matchLevel(a.choice ?? a.level, levels);
+        if (li < 0 && dist) li = dist.indexOf(Math.max(...dist));
+        if (li >= 0) { score = (2 * li) / (levels.length - 1); fromLevels = true; }
+      } else if (dist) {
+        score = (2 * dist.indexOf(Math.max(...dist))) / (levels.length - 1);
+        fromLevels = true;
+      }
+      if (score === null) continue;
+      score = Math.min(2, Math.max(0, score));
+      const confDefault = !isFiniteNum(a.confidence);
       if (confDefault && stats) stats.fallbackDefaults++;
-      out[id] = {
-        score: Math.min(2, Math.max(0, a.score)),
-        confidence: isFiniteNum(a?.confidence) ? clamp01(a.confidence) : 0.5,
+      const ans = {
+        score,
+        confidence: isFiniteNum(a.confidence) ? clamp01(a.confidence) : dist ? Math.max(...dist) : 0.5,
       };
+      // jev-mcp contract: a reported distribution is exactly three keys ("0","1","2") summing
+      // to 1 whose mean equals the score — so when the score came from a 3-level distribution,
+      // report the mean and the distribution (the numeric-score path is passed through as is).
+      if (fromLevels && dist && levels.length === 3) {
+        ans.probabilities = { "0": dist[0], "1": dist[1], "2": dist[2] };
+        ans.score = dist[1] + 2 * dist[2];
+      }
+      out[id] = ans;
+    }
+  }
+  // A dropped answer used to leave no trace (parse_failures 0, fallback 0) while the tool
+  // reported invalid_response. Count it and record what the model actually returned.
+  if (stats) {
+    const dropped = Object.keys(questions).filter((id) => !(id in out));
+    if (dropped.length) {
+      stats.droppedAnswers = (stats.droppedAnswers || 0) + dropped.length;
+      log("warn", "JEVS-2003", `${dropped.length} answer(s) unusable — dropped (fail closed)`, {
+        dropped: dropped.map((id) => ({ id, type: questions[id]?.type, model_answer: src[id] === undefined ? null : JSON.stringify(src[id]).slice(0, 100) })),
+        model_answer_ids: Object.keys(src).slice(0, 20),
+      });
     }
   }
   return out;
@@ -302,6 +424,7 @@ const server = http.createServer(async (req, res) => {
       JSON.stringify(
         {
           shim: "jev-shim", model: MODEL, upstream: UPSTREAM,
+          code_sha256: CODE_SHA256,
           uptime_s: Math.round(process.uptime()),
           counters: { ...counters },
           codes: CODE_DESC,
@@ -350,9 +473,7 @@ const server = http.createServer(async (req, res) => {
   // Judgment mode gate: no evidence fields -> the model judges from its own
   // prior knowledge. Verdicts in this mode are plausible-sounding priors, not
   // evidence-grounded facts, so every response carries an explicit warning.
-  const hasEvidence =
-    state && typeof state === "object" &&
-    Boolean(state.context || state.evidence || state.claims || state.documents || state.diff);
+  const hasEvidence = hasMaterial(state);
   if (!hasEvidence) counters.knowledgeMode++;
   try {
     // Batch by type: choice/score tolerate batching well; noul degrades to
@@ -370,7 +491,7 @@ const server = http.createServer(async (req, res) => {
 
     const CONCURRENCY = Number(process.env.JEV_SHIM_CONCURRENCY || 2);
     const answers = {};
-    const stats = { fallbackDefaults: 0, parseFailures: 0 };
+    const stats = { fallbackDefaults: 0, parseFailures: 0, droppedAnswers: 0 };
     let inTok = 0;
     let outTok = 0;
     let idx = 0;
@@ -392,6 +513,7 @@ const server = http.createServer(async (req, res) => {
     };
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, worker));
     counters.fallbackDefaults += stats.fallbackDefaults;
+    counters.droppedAnswers += stats.droppedAnswers;
     counters.ok++;
     if (AUDIT_ENABLED) {
       try {
@@ -405,7 +527,7 @@ const server = http.createServer(async (req, res) => {
           JSON.stringify({
             ts: new Date().toISOString(), req_id: reqId, mode: hasEvidence ? "evidence-strict" : "knowledge-prior",
             upstream_model: MODEL, state: capped, questions, answers,
-            shim_meta: { fallback_defaults: stats.fallbackDefaults, parse_failures: stats.parseFailures },
+            shim_meta: { fallback_defaults: stats.fallbackDefaults, parse_failures: stats.parseFailures, dropped_answers: stats.droppedAnswers },
             latency_ms: Date.now() - t0,
           }) + "\n",
         );
@@ -414,7 +536,7 @@ const server = http.createServer(async (req, res) => {
     log("info", "JEVS-0000", "judgment batch done", {
       req_id: reqId, latency_ms: Date.now() - t0,
       questions_in: Object.keys(questions).length, answers_out: Object.keys(answers).length,
-      fallback_defaults: stats.fallbackDefaults, parse_failures: stats.parseFailures,
+      fallback_defaults: stats.fallbackDefaults, parse_failures: stats.parseFailures, dropped_answers: stats.droppedAnswers,
       in_tokens: inTok, out_tokens: outTok,
     });
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -426,6 +548,7 @@ const server = http.createServer(async (req, res) => {
         shim_meta: {
           fallback_defaults: stats.fallbackDefaults,
           parse_failures: stats.parseFailures,
+          dropped_answers: stats.droppedAnswers,
           req_id: reqId,
           mode: hasEvidence ? "evidence-strict" : "knowledge-prior",
           warning: hasEvidence
@@ -441,6 +564,15 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(502, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: String(err?.message || err).slice(0, 300), code }));
   }
+});
+
+// A shim that cannot bind must exit, not linger: the real owner of the port would keep
+// answering /health, and the judge would silently be whichever model that process serves.
+server.on("error", (err) => {
+  const inUse = err?.code === "EADDRINUSE";
+  log("fatal", "JEVS-4004", (inUse ? `port ${PORT} already in use` : `listen failed: ${err?.message}`) + " — exiting", { port: PORT });
+  console.error(`[jev-shim] ${inUse ? `port ${PORT} is already in use by another process` : `cannot listen on port ${PORT}: ${err?.message}`} — exiting with code 2; pick a free JEV_SHIM_PORT.`);
+  process.exit(2);
 });
 
 server.listen(PORT, "127.0.0.1", () => {

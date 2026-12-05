@@ -1,10 +1,13 @@
 # 单题横向测试：同一道 CJB-2808（hard, TLE 陷阱题），多个千问系模型对比
+# 用法: python cjb_single_test.py <cjb 题目 json> <.env 文件>   （路径由调用方给，脚本里不写本机路径）
 import json
+import sys
 import time
 import urllib.request
 
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-row = json.load(open(r"C:\Users\septe\.zcode\workspace\1796365026240-23752322-4688-4194-9e8c-a85a8025f77b\cjb_2808.json", encoding="utf-8"))
+ROW_PATH, ENV_PATH = sys.argv[1], sys.argv[2]
+row = json.load(open(ROW_PATH, encoding="utf-8"))
 # 与原始跑分相同的随机化：A=neg(错误), B=pos(正确), gold=B
 CAND_A = row["neg_response"]
 CAND_B = row["pos_response"]
@@ -33,7 +36,7 @@ USER = (
 
 MODELS = ["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3", "qwen3.7-plus", "glm-5"]
 env = {}
-for line in open(r"C:\Users\septe\.zcode\workspace\1796365026240-23752322-4688-4194-9e8c-a85a8025f77b\.agents\.env", encoding="utf-8-sig"):
+for line in open(ENV_PATH, encoding="utf-8-sig"):
     if "=" in line:
         k, _, v = line.partition("=")
         env[k.strip().lower()] = v.strip().strip('"').strip("'")

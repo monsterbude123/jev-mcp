@@ -17,7 +17,7 @@ import sys
 import time
 import urllib.request
 
-LOG_DIR = os.environ.get("JEV_SHIM_LOG_DIR", os.path.expanduser(r"~\.zcode\jev-logs"))
+LOG_DIR = os.environ.get("JEV_AUDIT_DIR", os.path.expanduser(os.path.join("~", ".zcode", "jev-logs")))  # 不读 JEV_SHIM_LOG_DIR：实验残留不得改变遥测来源
 AUDIT_FILE = os.path.join(LOG_DIR, "audit.jsonl")
 SHIM = os.environ.get("JEV_SHIM_URL", "http://127.0.0.1:8917/")
 
@@ -123,7 +123,7 @@ def start_secondary(port, upstream, token_file, token_var, model, env_extra=None
     alive, _ALIVE_ERR = secondary_alive(port)
     if alive:
         return None, f"http://127.0.0.1:{port}/"
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("JEV_SHIM_")}  # 父环境里的 shim 变量不继承
     env.update({
         "JEV_SHIM_PORT": str(port), "JEV_SHIM_UPSTREAM": upstream,
         "JEV_SHIM_TOKEN_FILE": token_file, "JEV_SHIM_TOKEN_VAR": token_var,
@@ -218,12 +218,16 @@ def main():
     ap.add_argument("--cross", type=int, default=0, help="交叉复核最近 N 条 evidence-strict 判断")
     ap.add_argument("--labels", metavar="FILE", help="人工纠错标签 {req_id, expected} JSONL，算真值准确率")
     ap.add_argument("--secondary-upstream", default="http://127.0.0.1:33000/v1/chat/completions")
-    ap.add_argument("--secondary-token-file", default="C:/Users/septe/.zcode/workspace/1796365026240-23752322-4688-4194-9e8c-a85a8025f77b/.agents/.env")
+    ap.add_argument("--secondary-token-file", default=None, help="第二后端的 key 文件（路径不落仓库；也可用环境变量 JEV_SHIM_TOKEN_FILE）")
     ap.add_argument("--secondary-token-var", default="key")
     ap.add_argument("--secondary-model", default="kimi-k2.5")
     ap.add_argument("--secondary-port", type=int, default=8918)
     ns = ap.parse_args()
 
+    token_file = ns.secondary_token_file or os.environ.get("JEV_SHIM_TOKEN_FILE")
+    if ns.cross and not token_file:
+        print("[ABORT] --cross 需要 --secondary-token-file（或环境变量 JEV_SHIM_TOKEN_FILE）：第二后端的 key 文件路径不落仓库")
+        sys.exit(2)
     recs = read_audit()
     health, findings = structural(recs)
     rep = ["# jev-audit 判断质量遥测", f"_audit.jsonl: {health.get('n', 0)} 条判断记录_\n"]
@@ -238,7 +242,7 @@ def main():
     if ns.cross:
         cc = cross_check(recs, ns.cross, {
             "port": ns.secondary_port, "upstream": ns.secondary_upstream,
-            "token_file": ns.secondary_token_file, "token_var": ns.secondary_token_var,
+            "token_file": token_file, "token_var": ns.secondary_token_var,
             "model": ns.secondary_model,
         })
         rep.append("\n## 交叉复核（第二后端重判一致率）\n```json\n" + json.dumps(cc, ensure_ascii=False, indent=1) + "\n```")

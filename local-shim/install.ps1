@@ -2,7 +2,7 @@
 # 用法示例：
 #   powershell -ExecutionPolicy Bypass -File local-shim\install.ps1 `
 #     -BackendUrl "http://127.0.0.1:33000/v1/chat/completions" `
-#     -Model "glm-5" -TokenFile "C:\path\.env" -TokenVar "key" -Auto
+#     -Model "glm-5" -TokenFile "$env:USERPROFILE\.agents\.env" -TokenVar "key" -Auto
 # 不带 -Auto 时只打印将执行的改动（dry-run）。
 param(
   [Parameter(Mandatory = $true)][string]$BackendUrl,
@@ -30,7 +30,7 @@ foreach ($s in @("jev-usage")) {
     if ($Auto) { Copy-Item $src $dst -Recurse -Force }
   } else { Info "skill $s MISSING in repo (skip)" }
 }
-$stackSrc = "C:\Users\septe\.agents\skills\jev-local-stack"
+$stackSrc = Join-Path $agentsSkills "jev-local-stack"
 if (Test-Path $stackSrc) { Info "jev-local-stack (ops skill) already installed at $stackSrc (skip)" }
 
 # 2) hook 脚本
@@ -41,8 +41,10 @@ if ($Auto) { Copy-Item (Join-Path $shimDir "hooks\jev-webfetch-screen.mjs") $hoo
 
 # 3) config.json：MCP + hook 注册（带备份）
 if ($Auto) {
-  Copy-Item $configPath "$configPath.bak-jev-install" -Force
-  Info "config backed up -> $configPath.bak-jev-install"
+  # 带时间戳的备份，不覆盖旧备份（固定名备份会被下一次安装覆盖，回退点就丢了）
+  $bakPath = "$configPath.bak-$(Get-Date -Format 'yyyyMMdd-HHmm')"
+  Copy-Item $configPath $bakPath
+  Info "config backed up -> $bakPath"
 }
 $launchPath = Join-Path $shimDir "jev-local-launcher.mjs"
 $mcpSnippet = @{
@@ -77,4 +79,4 @@ if ($Auto) {
 }
 
 # 4) 验收提示
-Info "安装后验收：python $shimDir\jev-probe.py ; python $shimDir\jev-bench.py --label install-check"
+Info "安装后验收：python $shimDir\jev-freeze-check.py --restore ; python $shimDir\jev-probe.py ; python $shimDir\jev-bench.py --endpoint http://127.0.0.1:8917/ --allow-production-port --label install-check"

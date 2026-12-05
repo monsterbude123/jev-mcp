@@ -2,14 +2,18 @@
 // jev-mcp (stdio MCP) in-process. Wired as ZCode's jev-local MCP command so a
 // single server entry brings up both pieces.
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const SHIM_PORT = Number(process.env.JEV_SHIM_PORT || 8917);
 const SHIM_URL = `http://127.0.0.1:${SHIM_PORT}/health`;
 const SHIM_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "jev-shim.mjs");
+// jev-mcp entry is resolved at runtime from the running node binary (npm -g installs under it),
+// so nothing machine-specific lives in this file. Override with JEV_MCP_ENTRY.
 const JEVMCP_ENTRY =
-  process.env.JEV_MCP_ENTRY || "C:\\nodejs\\node_modules\\@jkudish\\jev-mcp\\dist\\index.js";
+  process.env.JEV_MCP_ENTRY ||
+  path.join(path.dirname(process.execPath), "node_modules", "@jkudish", "jev-mcp", "dist", "index.js");
 
 async function shimHealthy() {
   try {
@@ -39,6 +43,10 @@ async function main() {
     console.error("[jev-local-launcher] shim started on port", SHIM_PORT);
   } else {
     console.error("[jev-local-launcher] shim already running on port", SHIM_PORT);
+  }
+  if (!existsSync(JEVMCP_ENTRY)) {
+    console.error("[jev-local-launcher] jev-mcp entry not found:", JEVMCP_ENTRY,
+      "— install it (npm i -g @jkudish/jev-mcp) or point JEV_MCP_ENTRY at dist/index.js");
   }
   const mcp = spawn(process.execPath, [JEVMCP_ENTRY], {
     env: process.env,

@@ -9,12 +9,13 @@
 // Install: register in ZCode config.json hooks.events.PostToolUse with
 // matcher "WebFetch". Logs land in ~/.zcode/jev-logs/webfetch-screen.jsonl.
 import { readFileSync, appendFileSync, mkdirSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 const SHIM = process.env.JEV_SHIM_URL || "http://127.0.0.1:8917/";
 const TIMEOUT_MS = Number(process.env.JEV_SCREEN_TIMEOUT_MS || 90000);
 const MAX_CHARS = 15000;
-const LOG_FILE = path.join(process.env.JEV_SHIM_LOG_DIR || "C:\\Users\\septe\\.zcode\\jev-logs", "webfetch-screen.jsonl");
+const LOG_FILE = path.join(process.env.JEV_SHIM_LOG_DIR || path.join(os.homedir(), ".zcode", "jev-logs"), "webfetch-screen.jsonl");
 
 function log(rec) {
   try {
