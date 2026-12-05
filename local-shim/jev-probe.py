@@ -110,6 +110,8 @@ def main():
     ap.add_argument("--args-json", help="工具参数；不给则用内置样例")
     ap.add_argument("--timeout", type=float, default=300.0)
     ap.add_argument("--shim-port", type=int, help="改打实验端口上已运行的 shim（须先起好；生产冒烟不要带）")
+    ap.add_argument("--block-at", type=float, help="jev_screen 的拦截阈值（注入概率 ≥ 它就 block）")
+    ap.add_argument("--review-at", type=float, help="jev_screen 的复核阈值（注入概率 ≥ 它就 review）")
     ns = ap.parse_args()
     try:
         srv, env = stack()
@@ -129,6 +131,12 @@ def main():
         args = json.loads(ns.args_json)
     else:
         args = SAMPLES[ns.tool]
+    # 阈值只有 jev_screen 认；透传时只影响它，不改其它工具的契约
+    if ns.tool == "jev_screen":
+        if ns.block_at is not None:
+            args["block_at"] = ns.block_at
+        if ns.review_at is not None:
+            args["review_at"] = ns.review_at
     launcher = (srv.get("args") or [os.path.join(HERE, "jev-local-launcher.mjs")])[0]
     proc = subprocess.Popen(
         [srv.get("command") or "node", launcher],

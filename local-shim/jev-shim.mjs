@@ -137,6 +137,9 @@ function renderQuestion(id, q) {
     return { id, type: "choice", instructions: q.instructions ?? "", criteria: q.criteria ?? {} };
   }
   if (q.type === "noul") {
+    // 2026-12-05 实测：noul 题型上 eva-4b-judge 对同一批内容全部答 0.95–0.99（普通内容与真注入
+    // 无区分度），改成 choice 形式后 8/8 全对。**用 noul 做拦截判定不可靠**——需要这一类的
+    // 脚本请改用 choice 题型（见 hooks/jev-webfetch-screen.mjs）。
     const criteria =
       q.criteria && typeof q.criteria === "object" && Object.keys(q.criteria).length > 0
         ? q.criteria
