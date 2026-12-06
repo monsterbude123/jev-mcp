@@ -153,6 +153,15 @@ def start(ns):
     return 2
 
 
+def production_alive():
+    """生产端口 8917 上是否还有 shim 在应答。实验收尾必查：实验期间生产可能已经掉了。"""
+    try:
+        d = diag(PRODUCTION_PORT)
+        return bool(d and d.get("model"))
+    except Exception:
+        return False
+
+
 def stop(ns):
     if ns.port == PRODUCTION_PORT:
         print("[ABORT] 拒绝：8917 是生产端口（生产只能用 jev-freeze-check.py --restore）")
@@ -171,6 +180,12 @@ def stop(ns):
     for _ in range(40):
         if not listeners(ns.port):
             print("[stopped] 端口 %d 已释放" % ns.port)
+            # 实验收尾必查生产：生产可能在实验期间掉了（2026-12-06 实测过一次，原因未查明）。
+            if production_alive():
+                print("[OK] 生产端口 %d 仍有 shim 在跑" % PRODUCTION_PORT)
+            else:
+                print("[WARN] 生产端口 %d 上没有 shim 在跑 —— 生产可能已经掉了；"
+                      "查法：python jev-freeze-check.py（只核对），恢复：--restore" % PRODUCTION_PORT)
             return 0
         time.sleep(0.25)
     print("[ABORT] 端口 %d 上的进程未退出" % ns.port)
