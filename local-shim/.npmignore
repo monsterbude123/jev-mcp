@@ -1,0 +1,9 @@
+# npm 包内的 local-shim 只发运行与运维必需件；本地实验件与仓库门禁逻辑不随包分发
+__pycache__/
+*.pyc
+jev-cjb.py
+cjb_single_test.py
+jev-sb200.py
+sb200_results.txt
+hooks/pre-commit
+hooks/pre-commit-scan.py
