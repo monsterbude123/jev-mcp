@@ -1,0 +1,3 @@
+#!/bin/sh
+# 入库门禁入口：逻辑在 pre-commit-scan.py。激活：git config core.hooksPath local-shim/hooks
+exec python "$(dirname "$0")/pre-commit-scan.py" "$@"

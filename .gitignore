@@ -4,3 +4,4 @@ dist/
 .env
 .DS_Store
 .amp/
+__pycache__/
