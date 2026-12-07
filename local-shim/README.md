@@ -37,6 +37,20 @@ Windows / macOS / Linux 都跑得起来；唯一的平台限定是「每进程�
 # ③ 重开宿主会话（配置改动会让当前会话的 MCP 连接断开，连接会自行重连）
 ```
 
+## 两条自检命令（判「装没装 / 工具在不在」，不看宿主 UI）
+
+```bash
+# ① 内核装没装 + 解析到哪一份（source=package-self 表示就在本包里）
+node local-shim/jev-local-launcher.mjs --print-entry
+# entry=... exists=true|false source=package-self|global-own|global-upstream|env shim=running|not-running
+
+# ② 12 个判断工具在不在（走与宿主同一套 MCP 协议）
+python local-shim/jev-exp-shim.py probe --tool tools
+# tools/list returned in 0.4 s | 12 个工具
+```
+
+**会话里看不到工具 ≠ 没装**：那是会话级原因（宿主在会话启动时连接失败，或改过配置后没重开会话）。
+
 ## 快速用
 
 ```bash
