@@ -25,6 +25,14 @@ async function shimHealthy() {
 }
 
 async function main() {
+  // --print-entry: 权威判装口。本栈跑的就是这里解析出的那个文件，所以"装没装"以这条输出为准——
+  // 别用别处 shell 的 npm list / which 去猜（不同环境的全局目录不同，结论经常是错的）。
+  if (process.argv.includes("--print-entry")) {
+    console.log(`entry=${JEVMCP_ENTRY}`);
+    console.log(`exists=${existsSync(JEVMCP_ENTRY)}`);
+    console.log(`shim=${(await shimHealthy()) ? "running" : "not-running"}`);
+    process.exit(0);
+  }
   if (!(await shimHealthy())) {
     const child = spawn(process.execPath, [SHIM_SCRIPT], {
       env: process.env,
