@@ -2,7 +2,7 @@
 # 生产面唯一真相源 = ZCode config.json → mcp.servers.jev-local.env。
 # 核对三处是否与之一致：运行中的 shim（model / upstream）、config 内部（JEV_MCP_MODEL）、
 # LM Studio 驻留模型（上游为 LM Studio 时：config 指定的模型必须已驻留）。
-# 健康项（只读取数，不改任何状态；显存量法在 jev_gpuinfo.py）：
+# 健康项（只读取数，不改任何状态；显存量法在 jev_hostops.py）：
 #   显存溢出  模型引擎（llama-server）放进共享内存的量 > 1024 MiB → FAIL（缓存溢出到系统内存：推理变慢，并可能拖垮桌面；
 #             正常进程的共享内存只有几十 MiB）
 #   显存余量  整卡已用 ≥ 95% 而没有溢出 → WARN（不影响生产验收；加载任何模型前必须先腾出余量）
@@ -10,10 +10,11 @@
 #             旧版 shim 不报，才退回"脚本修改时间晚于进程启动时间"的近似判断
 #   代码版本  磁盘上的 shim ≠ 上次 --restore 批准的哈希 → FAIL（生产 shim 不在时 launcher 会直接用工作区文件把它拉起，
 #             未批准的改动会在重启机器或 ZCode 后上线）；没有批准记录 → WARN
-# 实验端口：8920–8929 有残留监听判 FAIL（漂移/实验未收尾）；8918–8919（jev-audit 第二后端）与多驻留只给 WARN。
+# 实验端口：8920–8929 有残留监听判 FAIL（漂移/实验未收尾）；8918–8919（遥测第二后端）与多驻留只给 WARN。
 # 用法:
 #   python jev-freeze-check.py             # 只核对
-#   python jev-freeze-check.py --restore   # 驻留对齐 config → 结束生产端口上的 shim → 按 config 原样重启 → 记下批准的哈希 → 再核对（仅 Windows）
+#   python jev-freeze-check.py --gpu       # 只打显存读数（整卡占用 / 引擎专用与共享）
+#   python jev-freeze-check.py --restore   # 驻留对齐 config → 结束生产端口上的 shim → 按 config 原样重启 → 记下批准的哈希 → 再核对
 # 退出码: 0 一致且健康（WARN 行不阻断）
 #         1 FAIL（漂移 / 实验端口残留 / 显存溢出 / 代码未生效或未批准） | 2 有项无法核对，或 --restore 被拒绝 / 失败
 # 隐私: 不打印 token / key。
@@ -34,12 +35,12 @@ import time
 import urllib.request
 from urllib.parse import urlsplit
 
-import jev_gpuinfo
+import jev_hostops
 
 CONFIG = os.environ.get("ZCODE_CONFIG") or os.path.expanduser(os.path.join("~", ".zcode", "cli", "config.json"))
 DEFAULT_PORT = 8917
 LMSTUDIO_PORT = 1234
-EXP_PORTS = range(8918, 8930)  # jev-audit 第二后端 8918；实验 shim 8920+
+EXP_PORTS = range(8918, 8930)  # 遥测第二后端 8918；实验 shim 8920+
 BIG_CONTEXT = 65536            # 驻留上下文达到这个数就提示（KV 缓存随上下文线性增长；是否溢出以显存行为准）
 SPILL_MIB = 1024               # 模型引擎放进共享内存的量超过它 = 缓存溢出
 FULL_RATIO = 0.95              # 整卡已用达到它 = 余量不足
@@ -138,45 +139,13 @@ def lms_load(model, ctx=None):
 
 
 def listeners(ports):
-    """一次 netstat 取回这些端口上的监听 PID：{port: [pid, ...]}。"""
-    out = subprocess.run(["netstat", "-ano"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         text=True, encoding="utf-8", errors="replace", timeout=30).stdout
-    found = {}
-    for line in (out or "").splitlines():
-        p = line.split()
-        if len(p) >= 5 and p[0].upper() == "TCP" and p[3].upper() == "LISTENING":
-            try:
-                lport = int(p[1].upper().rsplit(":", 1)[1])
-            except ValueError:
-                continue
-            if lport in ports and p[4].isdigit() and p[4] != "0":
-                found.setdefault(lport, set()).add(int(p[4]))
-    return {k: sorted(v) for k, v in found.items()}
+    """这些端口上的监听 PID：{port: [pid, ...]}（跨平台；实现在 jev_hostops）。"""
+    return jev_hostops.listeners(ports)
 
 
 def image_name(pid):
-    """监听进程的可执行文件名（小写）。tasklist 在部分环境读不到其它会话 / 已分离的进程（返回空），
-    再用 CIM 兜底；两种都读不到返回 None —— 调用方按「未知程序」拒绝结束它（2026-12-05 实跑 --restore 时发现）。"""
-    try:
-        out = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/FO", "CSV", "/NH"], stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", timeout=30).stdout
-        m = re.search(r'"([^"]+\.exe)"', out or "", re.I)
-        if m:
-            return m.group(1).lower()
-    except Exception:
-        pass
-    try:
-        out = subprocess.run(["powershell", "-NoProfile", "-Command",
-                              "Get-CimInstance Win32_Process -Filter \"ProcessId=%d\" | Select-Object -ExpandProperty Name" % pid],
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                             errors="replace", timeout=30).stdout
-        for line in (out or "").splitlines():
-            line = line.strip()
-            if line.lower().endswith(".exe"):
-                return line.lower()
-    except Exception:
-        pass
-    return None
+    """监听进程的可执行文件名（小写）；读不到返回 None（调用方按「未知程序」拒绝结束它）。"""
+    return jev_hostops.image_name(pid)
 
 
 def wait_until(fn, timeout):
@@ -218,51 +187,31 @@ def record_approval(sha):
 
 
 def process_start_epoch(pid):
-    """进程创建时间（Unix 秒）；读不到返回 None。仅 Windows，不需要 PowerShell。"""
-    if os.name != "nt":
-        return None
-    try:
-        import ctypes
-        from ctypes import wintypes
-        k = ctypes.WinDLL("kernel32", use_last_error=True)
-        k.OpenProcess.argtypes, k.OpenProcess.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE
-        k.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
-        k.CloseHandle.argtypes, k.CloseHandle.restype = [wintypes.HANDLE], wintypes.BOOL
-        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not h:
-            return None
-        try:
-            c, e, kt, ut = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
-            if not k.GetProcessTimes(h, ctypes.byref(c), ctypes.byref(e), ctypes.byref(kt), ctypes.byref(ut)):
-                return None
-            return (((c.dwHighDateTime << 32) | c.dwLowDateTime) / 1e7) - 11644473600
-        finally:
-            k.CloseHandle(h)
-    except Exception:
-        return None
+    """进程创建时间（Unix 秒）；读不到返回 None（跨平台；实现在 jev_hostops）。"""
+    return jev_hostops.process_start_epoch(pid)
 
 
 def memory_rows(resident):
     """显存一行，三种结论：溢出（引擎共享内存超阈值 → FAIL）、余量不足但没有溢出（整卡 ≥ 95% → WARN）、正常（OK）。
     读不到整卡读数 → ??；读不到引擎计数器时无法判断是否溢出：整卡未满 → WARN，整卡已满 → ??（不冒充 FAIL）。"""
-    mem = jev_gpuinfo.nvidia_memory()
+    mem = jev_hostops.nvidia_memory()
     if mem is None:
         return [(" ?? ", "memory", "显存：nvidia-smi 不可用，无法核对余量")]
     used, total = mem
     ratio = used / float(total)
-    procs = jev_gpuinfo.engine_gpu_mib()
+    procs = jev_hostops.engine_gpu_mib()
     base = "显存：整卡已用 %d / %d MiB（%.0f%%）" % (used, total, ratio * 100)
     if procs is None:
         if ratio >= FULL_RATIO:
             return [(" ?? ", "memory", base + "；%s 的专用 / 共享内存读数不可得（GPU 计数器读不到），整卡又已用 ≥ %.0f%% —— "
-                     "无法判断是否溢出，按「无法核对」处理（退出 2）：换到能读到计数器的环境重跑，或人工确认" % (jev_gpuinfo.ENGINE, FULL_RATIO * 100))]
+                     "无法判断是否溢出，按「无法核对」处理（退出 2）：换到能读到计数器的环境重跑，或人工确认" % (jev_hostops.ENGINE, FULL_RATIO * 100))]
         return [("WARN", "memory", base + "；%s 的专用 / 共享内存读数不可得（GPU 计数器读不到），无法判断是否溢出；整卡未满，先按余量不足处理"
-                 % jev_gpuinfo.ENGINE)]
+                 % jev_hostops.ENGINE)]
     if procs:
         base += "；%s（PID %s）专用 %d MiB + 共享内存 %d MiB" % (
-            jev_gpuinfo.ENGINE, ",".join(str(p[0]) for p in procs), sum(p[1] for p in procs), sum(p[2] for p in procs))
+            jev_hostops.ENGINE, ",".join(str(p[0]) for p in procs), sum(p[1] for p in procs), sum(p[2] for p in procs))
     else:
-        base += "；没有运行中的 %s 进程" % jev_gpuinfo.ENGINE
+        base += "；没有运行中的 %s 进程" % jev_hostops.ENGINE
     rows = []
     shared = sum(p[2] for p in procs)
     if shared > SPILL_MIB:
@@ -318,9 +267,6 @@ def code_rows(srv, port, rt):
 
 def restore(srv, env, port, base):
     """驻留对齐 config → 结束生产端口上的 shim → 用 config 的 env 原样拉起 → 记下批准的哈希。模型名不经人手或记忆转写。"""
-    if os.name != "nt":
-        print("[ABORT] --restore 仅支持 Windows")
-        return False
     prob = ctx_problem(env)
     if prob:
         print("[ABORT] config 的 %s —— 改成如 32768 的正整数，或删掉这个键" % prob)
@@ -368,21 +314,16 @@ def restore(srv, env, port, base):
     pids = listeners({port}).get(port, [])
     for pid in pids:
         name = image_name(pid)
-        if name != "node.exe":
-            print("[ABORT] 端口 %d 的监听进程是 %s（PID %d），不是 node.exe —— 拒绝结束它" % (port, name or "未知程序", pid))
+        if not jev_hostops.is_node(name):
+            print("[ABORT] 端口 %d 的监听进程是 %s（PID %d），不是 Node —— 拒绝结束它" % (port, name or "未知程序", pid))
             return False
     for pid in pids:
-        # 上面已确认是 node.exe。taskkill 在本机实测会被拒（"ERROR: Call cancelled"，进程仍在），失败就改用 Stop-Process。
-        r = subprocess.run(["taskkill", "/F", "/PID", str(pid)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           text=True, encoding="utf-8", errors="replace", timeout=30)
-        if r.returncode != 0:
-            first = ((r.stdout or "").strip().splitlines() or ["退出码 %d" % r.returncode])[0]
-            print("[restore] taskkill 未结束 PID %d（%s）→ 改用 Stop-Process" % (pid, first))
-            subprocess.run(["powershell", "-NoProfile", "-Command",
-                            "Stop-Process -Id %d -Force -ErrorAction SilentlyContinue" % pid],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        # 上面已确认是 Node。taskkill 在本机实测会被拒（"ERROR: Call cancelled"，进程仍在），由 hostops 自动改用 Stop-Process。
+        ok, detail = jev_hostops.kill_pid(pid)
+        if not ok:
+            print("[restore] PID %d 未结束（%s）" % (pid, detail))
     if not wait_until(lambda: not listeners({port}), 15):
-        print("[ABORT] 端口 %d 上的旧 shim 未退出（taskkill 与 Stop-Process 都试过）" % port)
+        print("[ABORT] 端口 %d 上的旧 shim 未退出（两种结束方式都试过）" % port)
         return False
     shim = shim_path(srv)
     if not shim:
@@ -396,8 +337,7 @@ def restore(srv, env, port, base):
     os.makedirs(log_dir, exist_ok=True)
     out_path = os.path.join(log_dir, "shim-%d.out.log" % port)
     with open(out_path, "ab") as fh:
-        subprocess.Popen([srv.get("command") or "node", shim], env=child_env, stdin=subprocess.DEVNULL, stdout=fh, stderr=fh,
-                         creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+        jev_hostops.spawn_detached([srv.get("command") or "node", shim], child_env, fh)
     if not wait_until(lambda: runtime(base) is not None, 20):
         print("[ABORT] shim 未在 20s 内就绪，启动输出见 %s" % out_path)
         return False
@@ -409,9 +349,16 @@ def restore(srv, env, port, base):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--restore", action="store_true", help="先对齐驻留并按 config 重启生产 shim，再核对")
+    ap.add_argument("--gpu", action="store_true", help="只打显存读数（整卡占用；引擎的专用 / 共享内存）后退出")
     ap.add_argument("--allow-untested-context", action="store_true",
                     help="允许 --restore 走「限上下文重载」路径（该路径未经实测；会卸载并重载生产驻留模型，须用户同意）")
     ns = ap.parse_args()
+    if ns.gpu:
+        mem = jev_hostops.nvidia_memory()
+        print("nvidia-smi: %s" % ("不可用" if mem is None else "%d / %d MiB" % mem))
+        procs = jev_hostops.engine_gpu_mib()
+        print("%s 进程: %s" % (jev_hostops.ENGINE, "计数器读不到（该平台无法核对溢出）" if procs is None else (procs or "没在跑")))
+        return
     try:
         srv = json.load(open(CONFIG, encoding="utf-8"))["mcp"]["servers"]["jev-local"]
     except Exception as e:
@@ -495,7 +442,7 @@ def main():
         rows.append(("FAIL", "leftover", "实验端口残留监听：%s —— 实验未收尾；按 PID 结束（netstat -ano | findstr <端口> → taskkill /F /PID <pid>）"
                      % ", ".join("%d→PID %s" % (p, pids) for p, pids in sorted(hard.items()))))
     if soft:
-        rows.append(("WARN", "leftover", "8918–8919 有监听：%s —— 若是 jev-audit 的第二后端在跑且是有意的可忽略；否则按 PID 结束"
+        rows.append(("WARN", "leftover", "8918–8919 有监听：%s —— 若是遥测的第二后端在跑且是有意的可忽略；否则按 PID 结束"
                      % ", ".join("%d→PID %s" % (p, pids) for p, pids in sorted(soft.items()))))
 
     for status, _, detail in rows:

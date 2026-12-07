@@ -1,13 +1,31 @@
-# jev-audit: 判断质量遥测与分析。
+#!/usr/bin/env python3
+# jev-telemetry: 判断栈的遥测（跨平台；只用 Python 标准库）。
+#
+#   python jev-telemetry.py audit [--labels L1,L2] [--cross] [--secondary-model M] ...
+#   python jev-telemetry.py diag  [--title T] [--body-file F] [--gh]
+#
+# audit = 交叉复核：同一批判断跑两个裁判，看答案与概率是否一致（一致性、兜底、知识模式占比…）。
+# diag  = 结构诊断：读日志（错误、丢弃、安检记录）出一份报告；--gh 可直接建 issue。
+#
+# 判断内容发到哪个上游由 config 决定；本工具只读本地日志，不改生产。
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+
+# jev-telemetry.py audit: 判断质量遥测与分析。
 # 三层输出：
 #   1) 结构健康：fallback 率 / 解析失败率 / knowledge-prior 占比 / 0.5 占比 / 退化分布 / 延迟
 #   2) 交叉复核（--cross N）：抽样 N 条历史判断，用第二后端（默认本地 LM Studio:1234）
 #      重判同一材料，报告双模型一致率——独立模型间一致才有"参考价值"
 #   3) 真值标签（--labels f.jsonl）：人工纠错记录 {req_id, expected}，带标签子集算准确率
 # 用法:
-#   python jev-audit.py                       # 结构健康报告
-#   python jev-audit.py --cross 5             # + 交叉复核最近 5 条
-#   python jev-audit.py --labels f.jsonl      # + 真值准确率
+#   python jev-telemetry.py audit                       # 结构健康报告
+#   python jev-telemetry.py audit --cross 5    # + 交叉复核最近 5 条
+#   python jev-telemetry.py audit --labels f.jsonl      # + 真值准确率
 # 退出码: 0 健康 / 1 WARN / 2 ALARM
 import argparse
 import json
@@ -17,8 +35,8 @@ import sys
 import time
 import urllib.request
 
-LOG_DIR = os.environ.get("JEV_AUDIT_DIR", os.path.expanduser(os.path.join("~", ".zcode", "jev-logs")))  # 不读 JEV_SHIM_LOG_DIR：实验残留不得改变遥测来源
-AUDIT_FILE = os.path.join(LOG_DIR, "audit.jsonl")
+AUDIT_LOG_DIR = os.environ.get("JEV_AUDIT_DIR", os.path.expanduser(os.path.join("~", ".zcode", "jev-logs")))  # 不读 JEV_SHIM_LOG_DIR：实验残留不得改变遥测来源
+AUDIT_FILE = os.path.join(AUDIT_LOG_DIR, "audit.jsonl")
 SHIM = os.environ.get("JEV_SHIM_URL", "http://127.0.0.1:8917/")
 
 
@@ -127,12 +145,12 @@ def start_secondary(port, upstream, token_file, token_var, model, env_extra=None
     env.update({
         "JEV_SHIM_PORT": str(port), "JEV_SHIM_UPSTREAM": upstream,
         "JEV_SHIM_TOKEN_FILE": token_file, "JEV_SHIM_TOKEN_VAR": token_var,
-        "JEV_SHIM_MODEL": model, "JEV_SHIM_LOG_DIR": os.path.join(LOG_DIR, "secondary"),
+        "JEV_SHIM_MODEL": model, "JEV_SHIM_LOG_DIR": os.path.join(AUDIT_LOG_DIR, "secondary"),
     })
     if env_extra:
         env.update(env_extra)
     here = os.path.dirname(os.path.abspath(__file__))
-    stderr_path = os.path.join(LOG_DIR, "secondary-spawn-stderr.log")
+    stderr_path = os.path.join(AUDIT_LOG_DIR, "secondary-spawn-stderr.log")
     try:
         with open(stderr_path, "w", encoding="utf-8") as se:
             proc = subprocess.Popen(["node", os.path.join(here, "jev-shim.mjs")], env=env,
@@ -213,16 +231,9 @@ def cross_check(recs, n, sec):
     return out
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--cross", type=int, default=0, help="交叉复核最近 N 条 evidence-strict 判断")
-    ap.add_argument("--labels", metavar="FILE", help="人工纠错标签 {req_id, expected} JSONL，算真值准确率")
-    ap.add_argument("--secondary-upstream", default="http://127.0.0.1:33000/v1/chat/completions")
-    ap.add_argument("--secondary-token-file", default=None, help="第二后端的 key 文件（路径不落仓库；也可用环境变量 JEV_SHIM_TOKEN_FILE）")
-    ap.add_argument("--secondary-token-var", default="key")
-    ap.add_argument("--secondary-model", default="kimi-k2.5")
-    ap.add_argument("--secondary-port", type=int, default=8918)
-    ns = ap.parse_args()
+
+
+def run_audit(ns):
 
     token_file = ns.secondary_token_file or os.environ.get("JEV_SHIM_TOKEN_FILE")
     if ns.cross and not token_file:
@@ -230,7 +241,7 @@ def main():
         sys.exit(2)
     recs = read_audit()
     health, findings = structural(recs)
-    rep = ["# jev-audit 判断质量遥测", f"_audit.jsonl: {health.get('n', 0)} 条判断记录_\n"]
+    rep = ["# jev-telemetry audit 判断质量遥测", f"_audit.jsonl: {health.get('n', 0)} 条判断记录_\n"]
     rep.append("## 结构健康\n```json\n" + json.dumps(health, ensure_ascii=False, indent=1) + "\n```")
     status = "PASS"
     for lvl, msg in findings:
@@ -285,5 +296,110 @@ def main():
     sys.exit({"PASS": 0, "WARN": 1, "ALARM": 2}[status])
 
 
+
+
+# ---------------- 结构诊断 ----------------
+# jev-telemetry.py diag: 汇总 jev-local 判断栈的运行诊断，输出可贴 issue 的报告。
+# 用法:
+#   python jev-telemetry.py diag                # 打印诊断摘要
+#   python jev-telemetry.py diag --gh "标题"    # 摘要写入临时文件并调用 gh 生成 issue（需 gh 登录）
+# 隐私: 报告不含 key/token，不含判断原文（只有错误码与元数据）。
+import argparse
+import json
+import os
+import subprocess
+import time
+import urllib.request
+
+DIAG_LOG_DIR = os.environ.get("JEV_SHIM_LOG_DIR", os.path.expanduser(r"~\.zcode\jev-logs"))
+SHIM = os.environ.get("JEV_SHIM_URL", "http://127.0.0.1:8917/")
+
+
+# Loopback must bypass system proxies (registry proxies route 127.0.0.1
+# through e.g. :10808 and fail intermittently).
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+def fetch_diag():
+    try:
+        with OPENER.open(SHIM + "diag", timeout=10) as r:
+            return json.load(r)
+    except Exception as e:
+        return {"error": f"shim /diag 不可达: {e}"}
+
+
+def tail(path, n=20):
+    try:
+        lines = open(path, encoding="utf-8", errors="ignore").read().splitlines()
+        return lines[-n:]
+    except OSError:
+        return []
+
+
+
+
+def run_diag(ns):
+
+    diag = fetch_diag()
+    err_lines = tail(os.path.join(DIAG_LOG_DIR, "errors.jsonl"))
+    screen_lines = tail(os.path.join(DIAG_LOG_DIR, "webfetch-screen.jsonl"))
+
+    rep = []
+    rep.append("# jev-local 判断栈诊断报告")
+    rep.append(f"_生成时间: {time.strftime('%Y-%m-%d %H:%M:%S')}_\n")
+    if "error" in diag:
+        rep.append(f"## shim 状态\n- 不可达: {diag['error']}")
+    else:
+        rep.append(
+            "## shim 状态\n"
+            f"- model: `{diag.get('model')}` / upstream: `{diag.get('upstream')}`\n"
+            f"- uptime: {diag.get('uptime_s')}s\n"
+            f"- counters: `{json.dumps(diag.get('counters', {}))}`\n"
+            f"- log: `{diag.get('log_file')}`"
+        )
+    if err_lines:
+        rep.append("\n## 最近错误（errors.jsonl 尾部）\n```json\n" + "\n".join(err_lines[-10:]) + "\n```")
+    else:
+        rep.append("\n## 最近错误\n- errors.jsonl 为空（无错误记录）")
+    if screen_lines:
+        rep.append("\n## WebFetch 安检记录（尾部）\n```json\n" + "\n".join(screen_lines[-5:]) + "\n```")
+    rep.append("\n## 环境\n- OS: Windows, node: 依赖 shim /diag；如需版本请附 `node -v`、`lms ls`、`lms runtime ls` 输出")
+    report = "\n".join(rep)
+    print(report)
+
+    if ns.gh:
+        tf = os.path.join(os.environ.get("TEMP", "."), "jev-telemetry-diag-issue.md")
+        with open(tf, "w", encoding="utf-8") as f:
+            f.write(report)
+        cmd = ["gh", "issue", "create", "--title", ns.gh, "--body-file", tf]
+        print("\n[jev-telemetry diag] 执行:", " ".join(cmd))
+        print(subprocess.run(cmd, capture_output=True, text=True).stdout)
+
+
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="jev-telemetry", description="判断栈遥测：交叉复核与结构诊断")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("audit", help="交叉复核：同批判断跑两个裁判")
+    s.add_argument("--labels", default="", help="要复核的 label，逗号分隔")
+    s.add_argument("--cross", action="store_true", help="与副裁判交叉比对")
+    s.add_argument("--secondary-model", default="")
+    s.add_argument("--secondary-port", type=int, default=0)
+    s.add_argument("--secondary-upstream", default="")
+    s.add_argument("--secondary-token-file", default="")
+    s.add_argument("--secondary-token-var", default="")
+
+    s = sub.add_parser("diag", help="结构诊断报告")
+    s.add_argument("--title", default="")
+    s.add_argument("--body-file", default="")
+    s.add_argument("--gh", action="store_true", help="直接建 issue")
+
+    ns = ap.parse_args()
+    if ns.cmd == "audit":
+        return run_audit(ns)
+    return run_diag(ns)
+
+
 if __name__ == "__main__":
-    main()
+    sys.exit(main() or 0)
