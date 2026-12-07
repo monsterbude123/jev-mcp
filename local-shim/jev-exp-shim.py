@@ -349,6 +349,8 @@ def run_probe(ns):
             sys.exit(2)
     if ns.args_json:
         args = json.loads(ns.args_json)
+    elif ns.tool == "tools":
+        args = {}          # tools/list 不带参数
     else:
         args = SAMPLES[ns.tool]
     # 阈值只有 jev_screen 认；透传时只影响它，不改其它工具的契约
@@ -382,8 +384,13 @@ def run_probe(ns):
           "params": {"protocolVersion": "2024-11-05", "capabilities": {},
                       "clientInfo": {"name": "jev-exp-shim-probe", "version": "0.0.1"}}})
     send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-    send({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-          "params": {"name": ns.tool, "arguments": args}})
+    if ns.tool == "tools":
+        # --tool tools：只握手 + tools/list，回答「这台机器上判断工具到底在不在」。
+        # 会话里看不到工具 ≠ 没装：这条命令走的是与宿主同一套 MCP 协议，不看宿主 UI。
+        send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+    else:
+        send({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+              "params": {"name": ns.tool, "arguments": args}})
 
     t0 = time.time()
     got_init = answered = False
@@ -403,6 +410,13 @@ def run_probe(ns):
         if m.get("id") == 1:
             got_init = True
             print("initialize OK:", m["result"]["serverInfo"])
+        elif m.get("id") == 2:
+            answered = True
+            tools = (m.get("result") or {}).get("tools") or []
+            print("tools/list returned in %s s | %d 个工具" % (round(time.time() - t0, 1), len(tools)))
+            for t in tools:
+                print("  -", t.get("name"), "|", str(t.get("description") or "")[:90].replace("\n", " "))
+            break
         elif m.get("id") == 3:
             answered = True
             r = m.get("result", {})
@@ -423,6 +437,11 @@ def run_probe(ns):
     if not got_init:
         print("WARNING: initialize never returned")
         sys.exit(2)
+    if ns.tool == "tools":
+        # 判装口：回答「工具在不在」，并说明「会话里看不到 ≠ 没装」
+        print("⇒ 工具在本机是通的。若你的会话里看不到这些工具，多半是**会话级**原因"
+              "（宿主在会话启动时连接失败 / 改过配置后没重开会话），不是没装。")
+        sys.exit(0 if answered else 1)
     sys.exit(0 if answered and not r.get("isError") else 1)
 
 
