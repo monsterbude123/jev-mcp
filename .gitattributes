@@ -1,0 +1,3 @@
+# 本栈工具链对字节敏感（门禁按 sha256 比对批准版本）——local-shim 全部按 LF 检出，
+# 防止 autocrlf 在 checkout 时改写字节导致哈希漂移
+local-shim/** text eol=lf
