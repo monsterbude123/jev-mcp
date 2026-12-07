@@ -1,13 +1,13 @@
 {
-  "name": "@jkudish/jev-mcp",
-  "version": "0.15.0",
-  "description": "MCP server exposing TypeSafe Jev as purpose-built judgment tools: verify claims, screen for injection, find, rerank, classify, decide, compare passages, extract fields, review patches, and gate completion claims, each with typed probabilities.",
+  "name": "@monsterbude/jev-mcp",
+  "version": "0.15.0-fork.1",
+  "description": "MCP server exposing TypeSafe Jev as purpose-built judgment tools: verify claims, screen for injection, find, rerank, classify, decide, compare passages, extract fields, review patches, and gate completion claims, each with typed probabilities. [monsterbude fork: core identical to upstream 0.15.0 (MIT, unchanged); local-shim/ ships the compatible-provider adapter & ops tooling]",
   "type": "module",
   "license": "MIT",
   "author": "Joey Kudish",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jkudish/jev-mcp.git"
+    "url": "git+https://github.com/monsterbude123/jev-mcp.git"
   },
   "bin": {
     "jev-mcp": "dist/index.js"
@@ -22,7 +22,8 @@
     "LICENSE",
     "SECURITY.md",
     "CHANGELOG.md",
-    "skills"
+    "skills",
+    "local-shim"
   ],
   "engines": {
     "node": ">=22"

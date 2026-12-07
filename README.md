@@ -1,5 +1,10 @@
 # Jev MCP
 
+> **monsterbude fork**：内核与上游 [`jkudish/jev-mcp`](https://github.com/jkudish/jev-mcp) 0.15.0 逐字一致（MIT，未改 `src/`）；
+> 魔改（兼容服务商适配层 + 运维/评测工具链）全在 [`local-shim/`](./local-shim)。
+> npm 安装源：`npm i -g @monsterbude/jev-mcp`（内核 + local-shim 一包全含）。
+
+
 [![CI](https://github.com/jkudish/jev-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/jkudish/jev-mcp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 

@@ -9,11 +9,21 @@ import path from "node:path";
 const SHIM_PORT = Number(process.env.JEV_SHIM_PORT || 8917);
 const SHIM_URL = `http://127.0.0.1:${SHIM_PORT}/health`;
 const SHIM_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "jev-shim.mjs");
-// jev-mcp entry is resolved at runtime from the running node binary (npm -g installs under it),
-// so nothing machine-specific lives in this file. Override with JEV_MCP_ENTRY.
-const JEVMCP_ENTRY =
-  process.env.JEV_MCP_ENTRY ||
-  path.join(path.dirname(process.execPath), "node_modules", "@jkudish", "jev-mcp", "dist", "index.js");
+// jev-mcp 入口按序解析，取第一个存在的候选：
+//   1. JEV_MCP_ENTRY 环境变量（显式覆盖）
+//   2. 包内自举：本文件在已安装的 @monsterbude/jev-mcp 包里时，dist 就在上一级
+//   3/4. 全局回退：运行 node 的全局目录下的自有 fork 包，再退上游包（旧装法）
+// 这样「npm i -g @monsterbude/jev-mcp + config 指向包内 launcher」与
+// 「独立 checkout 的 shim + 全局装上游内核」两种装法都成立。
+const NODE_GLOBAL = path.dirname(process.execPath);
+const ENTRY_CANDIDATES = [
+  ["env", process.env.JEV_MCP_ENTRY],
+  ["package-self", path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js")],
+  ["global-own", path.join(NODE_GLOBAL, "node_modules", "@monsterbude", "jev-mcp", "dist", "index.js")],
+  ["global-upstream", path.join(NODE_GLOBAL, "node_modules", "@jkudish", "jev-mcp", "dist", "index.js")],
+].filter(([, p]) => p);
+const ENTRY_FOUND = ENTRY_CANDIDATES.find(([, p]) => existsSync(p));
+const JEVMCP_ENTRY = ENTRY_FOUND ? ENTRY_FOUND[1] : ENTRY_CANDIDATES[ENTRY_CANDIDATES.length - 1][1];
 
 async function shimHealthy() {
   try {
@@ -29,8 +39,14 @@ async function main() {
   // 别用别处 shell 的 npm list / which 去猜（不同环境的全局目录不同，结论经常是错的）。
   if (process.argv.includes("--print-entry")) {
     console.log(`entry=${JEVMCP_ENTRY}`);
-    console.log(`exists=${existsSync(JEVMCP_ENTRY)}`);
+    console.log(`exists=${ENTRY_FOUND ? "true" : "false"}`);
+    console.log(`source=${ENTRY_FOUND ? ENTRY_FOUND[0] : "none"}`);
     console.log(`shim=${(await shimHealthy()) ? "running" : "not-running"}`);
+    if (!ENTRY_FOUND) {
+      console.error("candidates tried:");
+      for (const [src, p] of ENTRY_CANDIDATES) console.error(`  ${src}: ${p}`);
+      console.error("install with: npm i -g @monsterbude/jev-mcp");
+    }
     process.exit(0);
   }
   if (!(await shimHealthy())) {
