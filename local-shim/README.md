@@ -25,6 +25,13 @@ Windows / macOS / Linux 都跑得起来；唯一的平台限定是「每进程�
 
 ## 装配（没有一键安装脚本）
 
+**先装包**（上游已装时必须带 `--force`）：两个包都提供全局命令 `jev-mcp`，直接装自家包会被 npm 以 EEXIST 拒掉
+——那是 bin 同名冲突，**不是「装不上」**，加 `--force` 或先 `npm uninstall -g @jkudish/jev-mcp` 即可。
+
+```bash
+npm i -g @monsterbude/jev-mcp --force
+```
+
 装配要改宿主配置与全局目录，按下面三步来，每步的内容都能人眼核对：
 
 ```bash
