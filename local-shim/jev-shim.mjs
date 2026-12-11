@@ -15,6 +15,16 @@ import { fileURLToPath } from "node:url";
 
 const PORT = Number(process.env.JEV_SHIM_PORT || 8917);
 const UPSTREAM = process.env.JEV_SHIM_UPSTREAM || "http://127.0.0.1:1234/v1/chat/completions";
+// UPSTREAM_MODE:
+//   "openai"    (default) - upstream speaks OpenAI chat/completions; the shim translates
+//                            the System One contract into prompts and normalizes answers.
+//   "systemone"           - upstream speaks the System One contract itself (e.g. a TypeSafe
+//                            gateway mounted at /v1/systemone). The request body is forwarded
+//                            VERBATIM and the upstream's answers are passed through untouched:
+//                            no prompt building, no normalization, no knowledge-mode warning
+//                            (the upstream owns that contract). The key still comes from
+//                            JEV_SHIM_TOKEN_FILE - it never lands in config.json.
+const UPSTREAM_MODE = String(process.env.JEV_SHIM_UPSTREAM_MODE || "openai").toLowerCase();
 // Defaults are resolved from the home directory at runtime — no machine-specific path in this file.
 const TOKEN_FILE =
   process.env.JEV_SHIM_TOKEN_FILE || path.join(os.homedir(), ".zcode", "bin", "jev-cloud.key");
@@ -424,7 +434,7 @@ async function callUpstream(system, user, reqId) {
 const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && (req.url === "/health" || req.url === "/")) {
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ ok: true, shim: "jev-shim", model: MODEL }));
+    res.end(JSON.stringify({ ok: true, shim: "jev-shim", model: MODEL, upstream_mode: UPSTREAM_MODE }));
     return;
   }
   if (req.method === "GET" && req.url === "/diag") {
@@ -479,6 +489,46 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   const t0 = Date.now();
+  if (UPSTREAM_MODE === "systemone") {
+    // Pass-through: the upstream already speaks System One. Forward the body as it
+    // came in (model / state / questions) and return its answers untouched.
+    try {
+      const body = { model: input.model || MODEL, state: state ?? null, questions };
+      const resp = await fetch(UPSTREAM, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${upstreamToken()}` },
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+        body: JSON.stringify(body),
+      });
+      if (!resp.ok) {
+        const t = await resp.text().catch(() => "");
+        log("error", "JEVS-1002", `upstream ${resp.status}`, { req_id: reqId, latency_ms: Date.now() - t0, body: t.slice(0, 200) });
+        res.writeHead(502, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: `upstream ${resp.status}: ${t.slice(0, 200)}`, code: "JEVS-1002" }));
+        return;
+      }
+      const up = await resp.json();
+      counters.ok++;
+      log("info", "JEVS-0000", "upstream answered (systemone passthrough)", {
+        req_id: reqId, latency_ms: Date.now() - t0,
+        in_tokens: up.usage?.input_tokens ?? 0, out_tokens: up.usage?.output_tokens ?? 0,
+        upstream_model: up.model || null,
+      });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        answers: up.answers || {},
+        usage: { input_tokens: up.usage?.input_tokens ?? 0, output_tokens: up.usage?.output_tokens ?? 0 },
+        model: up.model || MODEL,
+        shim_meta: { mode: "systemone", fallback_defaults: 0, parse_failures: 0, dropped_answers: 0 },
+      }));
+    } catch (err) {
+      const timeout = err?.name === "TimeoutError" || /timeout/i.test(String(err));
+      log("error", timeout ? "JEVS-1001" : "JEVS-1003", String(err?.message || err), { req_id: reqId, latency_ms: Date.now() - t0 });
+      res.writeHead(502, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: timeout ? `upstream timeout after ${UPSTREAM_TIMEOUT_MS}ms` : String(err?.message || err).slice(0, 200), code: timeout ? "JEVS-1001" : "JEVS-1003" }));
+    }
+    return;
+  }
   // Judgment mode gate: no evidence fields -> the model judges from its own
   // prior knowledge. Verdicts in this mode are plausible-sounding priors, not
   // evidence-grounded facts, so every response carries an explicit warning.

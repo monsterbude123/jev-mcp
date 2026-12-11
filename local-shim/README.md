@@ -16,7 +16,7 @@
 | `jev-exp-shim.py` | `start` `stop` `status` 在实验端口（8920–8929）起 / 停实验 shim（env 复制自 config，key 不上命令行）；`probe` MCP 全链路冒烟（env 取自 config；12 工具各有内置样例；保持 stdin 打开——裸管道 EOF 会让 server 静默退出） |
 | `jev-telemetry.py` | `audit` 判断质量遥测与交叉复核；`diag` 运行诊断报告（可贴 issue） |
 | `jev_hostops.py` | 共享模块：端口监听 / 进程名 / 结束进程 / 显存读数（Windows 与 POSIX 各一套；**不是入口脚本**） |
-| `hooks/jev-webfetch-screen.mjs` | 抓取安检 hook：外部内容进上下文前先过一道判断 |
+| `hooks/jev-webfetch-screen.mjs` | 抓取分诊 hook：外部内容进上下文前先过一道判断——注入则拦截，并回答「这页值不值得深读」；`--self-test` 纯本地断言路由分支 |
 | `hooks/pre-commit` + `hooks/pre-commit-scan.py` | 入库扫描：本机路径 / 用户名 / 主机名 / 私有 token；激活方式见文件头 |
 
 **跨平台**：`.mjs` 是运行时（Node ESM ≥ 18），`.py` 是运维与评测（Python 3.10+，只用标准库）。
