@@ -25,9 +25,9 @@ Windows / macOS / Linux 都跑得起来；唯一的平台限定是「每进程�
 
 ## 装配（没有一键安装脚本）
 
-**先装包**（上游已装时必须带 `--force`）：两个包都提供全局命令 `jev-mcp`，直接装自家包会被 npm 以 EEXIST 拒掉
-——那是 bin 同名冲突，**不是「装不上」**，加 `--force` 或先 `npm uninstall -g @jkudish/jev-mcp` 即可。
-
+**先装包**：本包提供全局命令 `jev-mcp`；若机器上已装过提供同名命令的其它包，npm 会以 EEXIST 拒掉，
+加 `--force` 或先卸掉那个包即可。**注意**：npm 上裸名 `jev-mcp` 是**别人的包**——要用就写全作用域名
+（`npx @monsterbude/jev-mcp`），别让 npx 去解析裸名。
 ```bash
 npm i -g @monsterbude/jev-mcp --force
 ```

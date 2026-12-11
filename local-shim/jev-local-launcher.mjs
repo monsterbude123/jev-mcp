@@ -70,7 +70,7 @@ async function main() {
   }
   if (!existsSync(JEVMCP_ENTRY)) {
     console.error("[jev-local-launcher] jev-mcp entry not found:", JEVMCP_ENTRY,
-      "— install it (npm i -g @jkudish/jev-mcp) or point JEV_MCP_ENTRY at dist/index.js");
+      "— install it (npm i -g @monsterbude/jev-mcp) or point JEV_MCP_ENTRY at dist/index.js");
   }
   const mcp = spawn(process.execPath, [JEVMCP_ENTRY], {
     env: process.env,
