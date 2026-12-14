@@ -45,7 +45,7 @@ async function main() {
     if (!ENTRY_FOUND) {
       console.error("candidates tried:");
       for (const [src, p] of ENTRY_CANDIDATES) console.error(`  ${src}: ${p}`);
-      console.error("install with: npm i -g @monsterbude/jev-mcp");
+      console.error("install with: npm i -g @monsterbude/jev-mcp --force");
     }
     process.exit(0);
   }
@@ -70,7 +70,7 @@ async function main() {
   }
   if (!existsSync(JEVMCP_ENTRY)) {
     console.error("[jev-local-launcher] jev-mcp entry not found:", JEVMCP_ENTRY,
-      "— install it (npm i -g @monsterbude/jev-mcp) or point JEV_MCP_ENTRY at dist/index.js");
+      "— install it (npm i -g @monsterbude/jev-mcp --force) or point JEV_MCP_ENTRY at dist/index.js");
   }
   const mcp = spawn(process.execPath, [JEVMCP_ENTRY], {
     env: process.env,
