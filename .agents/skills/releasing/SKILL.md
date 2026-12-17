@@ -2,11 +2,11 @@
 name: releasing
 description: >
   Releases this package to npm and GitHub. Use when cutting a new version of
-  @jkudish/jev-mcp, bumping versions, writing changelogs, publishing to npm,
+  @monsterbude/jev-mcp, bumping versions, writing changelogs, publishing to npm,
   tagging releases, or troubleshooting a publish that did not go as expected.
 ---
 
-# Releasing @jkudish/jev-mcp
+# Releasing @monsterbude/jev-mcp
 
 Two destinations, one gate. The agent stages the npm release; only Joey can
 approve it (passkey, npmjs.com Staged Packages tab). Everything else is
@@ -28,8 +28,8 @@ mechanical and exact.
    which may have moved: `git tag -a v<version> <sha> -m "v<version>: summary"`
    then `git push origin v<version>`.
 7. Create the GitHub release from that tag with the changelog section as notes
-   and the install command `npx -y @jkudish/jev-mcp`.
-8. Verify: `npm view @jkudish/jev-mcp version --prefer-online` returns the new
+   and the install command `npx -y @monsterbude/jev-mcp`.
+8. Verify: `npm view @monsterbude/jev-mcp version --prefer-online` returns the new
    version and the release page renders.
 
 ## Rules and traps
@@ -52,6 +52,6 @@ mechanical and exact.
 
 - CI green on the release commit.
 - `npx npm@latest stage list` showed the staged version and shasum.
-- Joey approved; `npm view @jkudish/jev-mcp version --prefer-online` returns it.
+- Joey approved; `npm view @monsterbude/jev-mcp version --prefer-online` returns it.
 - The tag points at the packed sha and the GitHub release exists on that tag.
-- Repository: https://github.com/jkudish/jev-mcp
+- Repository: https://github.com/monsterbude123/jev-mcp

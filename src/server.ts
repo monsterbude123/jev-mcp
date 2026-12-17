@@ -2260,5 +2260,5 @@ tools.registerTool(
 // Boot lives in index.ts (the `jev-mcp` bin and the package root import).
 // This module is deliberately side-effect-free beyond tool registration:
 // importing it never starts a transport. Embedders use it directly via
-// `@jkudish/jev-mcp/server`.
+// `@monsterbude/jev-mcp/server`.
 // ─────────────────────────────────────────────────────────────────────────────

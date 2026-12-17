@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added `jev_browse`: browser-side sampling plus judgment in one call — open a page, read facts back, and ask several questions at once (done? blocked? error? which control next? which value to type? what kind of action next?), every one of them answered with its probability distribution. Any write action passes a safety gate first (`safe` plus `kind` over read / write / network / destructive): a safety probability below 0.8, or a destructive kind without `allow_irreversible`, means the action is not executed and the call returns `needs_confirmation` with the reason.
+- Added `jev_browse_batch`: the same judgment for several targets with server-side concurrency, one judgment state and one deadline per target, and a total character budget for the aggregate output.
+- Sampling goes through a browser channel the caller controls (`JEV_BROWSE_CHANNEL_URL`), caller-supplied facts, or a plain HTTP fetch of the URL (a static snapshot). No browser driver is bundled and no dependency was added.
+- The twelve judgment tools are unchanged: same contracts, thresholds, error codes, and audit behavior.
+
 ## 0.15.0
 
 - Clarified `spec_match` scoring in `jev_review` and `jev_gate`: 0 means the task was not accomplished, 1 means it was accomplished but misses a required detail or adds material unrequested scope, and 2 means every explicit requirement and boundary is met without material unrequested scope. Per-file scoring considers only each file's responsibilities. Scores may shift slightly; thresholds and weights are unchanged. Thanks to [xenstar](https://github.com/xenstar) for [#67](https://github.com/jkudish/jev-mcp/pull/67).

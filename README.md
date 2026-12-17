@@ -1,6 +1,6 @@
 # Jev MCP
 
-> **monsterbude fork**：内核与上游 [`jkudish/jev-mcp`](https://github.com/jkudish/jev-mcp) 0.15.0 逐字一致（MIT，未改 `src/`）；
+> **monsterbude fork**：内核基于上游 [`jkudish/jev-mcp`](https://github.com/jkudish/jev-mcp) 0.15.0（MIT）；除本 fork 新增的浏览器侧取样工具（`jev_browse` / `jev_browse_batch`）与随之而来的校验函数搬家外，判定内核未改；
 > 魔改（兼容服务商适配层 + 运维/评测工具链）全在 [`local-shim/`](./local-shim)。
 > npm 安装源：`npm i -g @monsterbude/jev-mcp`（内核 + local-shim 一包全含）。
 
@@ -57,25 +57,25 @@ Requires Node.js 22 or newer and an API key for a Jev provider ([TypeSafe direct
 Paste this into your coding agent:
 
 ```text
-Install the Jev MCP server for me. The package is @jkudish/jev-mcp on npm and the server
-command is `npx -y @jkudish/jev-mcp`; register it as an MCP server with your client. Check whether
+Install the Jev MCP server for me. The package is @monsterbude/jev-mcp on npm and the server
+command is `npx -y @monsterbude/jev-mcp`; register it as an MCP server with your client. Check whether
 TYPESAFE_API_KEY is already set in the server environment; if not, walk me through setting it up without
 pasting the key into the chat (I can create one at console.typesafe.ai/settings/keys). When it's
 registered, ask if I'd like to try a claim verification, and when we do, show me the verdicts and cost.
-Full instructions: https://github.com/jkudish/jev-mcp#readme
+Full instructions: https://github.com/monsterbude123/jev-mcp#readme
 ```
 
 From npm:
 
 ```bash
-npx -y @jkudish/jev-mcp
+npx -y @monsterbude/jev-mcp
 ```
 
 <details>
 <summary>Amp</summary>
 
 ```bash
-amp mcp add jev -- npx -y @jkudish/jev-mcp
+amp mcp add jev -- npx -y @monsterbude/jev-mcp
 ```
 
 </details>
@@ -84,7 +84,7 @@ amp mcp add jev -- npx -y @jkudish/jev-mcp
 <summary>Claude Code</summary>
 
 ```bash
-claude mcp add jev -- npx -y @jkudish/jev-mcp
+claude mcp add jev -- npx -y @monsterbude/jev-mcp
 ```
 
 </details>
@@ -95,7 +95,7 @@ claude mcp add jev -- npx -y @jkudish/jev-mcp
 ```toml
 [mcp_servers.jev]
 command = "npx"
-args = ["-y", "@jkudish/jev-mcp"]
+args = ["-y", "@monsterbude/jev-mcp"]
 ```
 
 </details>
@@ -108,7 +108,7 @@ args = ["-y", "@jkudish/jev-mcp"]
   "mcp": {
     "jev": {
       "type": "local",
-      "command": ["npx", "-y", "@jkudish/jev-mcp"],
+      "command": ["npx", "-y", "@monsterbude/jev-mcp"],
       "environment": { "TYPESAFE_API_KEY": "ts_..." }
     }
   }
@@ -125,7 +125,7 @@ args = ["-y", "@jkudish/jev-mcp"]
   "mcpServers": {
     "jev": {
       "command": "npx",
-      "args": ["-y", "@jkudish/jev-mcp"],
+      "args": ["-y", "@monsterbude/jev-mcp"],
       "env": { "TYPESAFE_API_KEY": "ts_..." }
     }
   }
@@ -141,7 +141,7 @@ Some MCP clients filter the environment before spawning servers, which silently 
 Stdio is the default. To host one shared server for a team or a remote agent, run it in stateless HTTP mode:
 
 ```bash
-JEV_MCP_AUTH_TOKEN="$(openssl rand -hex 32)" TYPESAFE_API_KEY=ts_... npx -y @jkudish/jev-mcp --http
+JEV_MCP_AUTH_TOKEN="$(openssl rand -hex 32)" TYPESAFE_API_KEY=ts_... npx -y @monsterbude/jev-mcp --http
 ```
 
 It listens on `PORT` (default `8080`) and serves MCP at `/mcp`, with a health check at `/health`. `HOST` defaults to `127.0.0.1`; set `HOST=0.0.0.0` explicitly to serve beyond your machine. `--http` and `JEV_MCP_TRANSPORT=http` are equivalent, so containers and service units can select the transport without argv. It speaks MCP 2026-07-28 and falls back to stateless serving for 2025-era clients, so it keeps no sessions and scales behind any load balancer. Every call spends your Jev key, so `JEV_MCP_AUTH_TOKEN` is required unless `HOST` is loopback. Clients send it as a bearer token:
@@ -158,17 +158,17 @@ The server itself speaks plain HTTP: terminate TLS at a reverse proxy or load ba
 
 The `jev-mcp` bin boots a transport when run; importing the package never does. To run the tools in-process (an agent hook, a larger server, a test harness):
 
-- `import { createServer } from "@jkudish/jev-mcp"` — side-effect-free: it registers the tools and exports a `createServer()` that returns a fresh `McpServer` wired with all twelve, without starting stdio or HTTP. Connect your own transport to it; the stateless HTTP path in this package uses the same factory. `@jkudish/jev-mcp/server` is an explicit alias for the same entry.
+- `import { createServer } from "@monsterbude/jev-mcp"` — side-effect-free: it registers the tools and exports a `createServer()` that returns a fresh `McpServer` wired with every tool, without starting stdio or HTTP. Connect your own transport to it; the stateless HTTP path in this package uses the same factory. `@monsterbude/jev-mcp/server` is an explicit alias for the same entry.
 - `MODEL` is exported alongside it, resolved from `JEV_MCP_MODEL` at import time (default `jev-latest`), so embedders report the same model the CLI serves.
-- The package now declares `exports`, so deep imports like `@jkudish/jev-mcp/dist/index.js` no longer resolve. Before the exports map, importing that path booted a transport inside the importer's process — the trap `/server` and the safe root entry replace. `dist/index.js` remains the bin and still boots when executed.
+- The package now declares `exports`, so deep imports like `@monsterbude/jev-mcp/dist/index.js` no longer resolve. Before the exports map, importing that path booted a transport inside the importer's process — the trap `/server` and the safe root entry replace. `dist/index.js` remains the bin and still boots when executed.
 
 ### Agent skill
 
 The package ships an agent skill (`skills/jev/`) that teaches coding agents when to reach for each tool instead of answering from their own reading: the difference between tools that sit registered-but-unused and tools that get called. Copy it into your client's skills directory:
 
 ```bash
-npm pack @jkudish/jev-mcp@latest
-tar -xzf jkudish-jev-mcp-*.tgz
+npm pack @monsterbude/jev-mcp@latest
+tar -xzf monsterbude-jev-mcp-*.tgz
 mkdir -p .claude/skills && cp -R package/skills/jev .claude/skills/
 ```
 

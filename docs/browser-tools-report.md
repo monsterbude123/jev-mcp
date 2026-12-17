@@ -17,8 +17,10 @@
 | `test/http.test.mjs` | 同上：`tools/list` 长度断言 12 → 14。 |
 | `test/server.test.mjs` | 修一个**本阶段之前就存在**的失败：它 import 上游包名 `@jkudish/jev-mcp`，而本 fork 的包名是 `@monsterbude/jev-mcp`（见 §四·4）。 |
 | `package.json` | `test` 脚本纳入两个新测试文件；依赖与版本号未动。 |
-| `README.md` | 新增两个工具的文档与 `JEV_BROWSE_*` 环境变量表。 |
-| `skills/jev/SKILL.md` | `includeTools` 补两个新工具；工具表补两行。 |
+| `README.md` | 新增两个工具的文档与 `JEV_BROWSE_*` 环境变量表；**并把随包发布的上游安装口径全部改成本 fork 的包名**（见 §六·0）。 |
+| `CHANGELOG.md` | 加 `## Unreleased` 段（**不改版本号**，发版归阶段二）。 |
+
+| `skills/jev/SKILL.md` | `includeTools` 补两个新工具；工具表补两行；**安装口径 `npx -y @jkudish/jev-mcp` 改成本 fork 的包名**（这段随 `npm publish` 发到公共 registry）。 |
 | `skills/jev/reference/tools.md` | 新增 `jev_browse` / `jev_browse_batch` 两节。 |
 | `local-shim/README.md` | 新增 `JEV_BROWSE_*` 环境变量表与浏览器通道协议；去掉写死的工具个数。 |
 | `examples/browse-live.mjs` | 新增。真机探针：本地无鉴权页面 + 本地浏览器通道 + 真实判定后端。 |
@@ -265,6 +267,29 @@ Error [ERR_MODULE_NOT_FOUND]: Cannot find package '@jkudish/jev-mcp' imported fr
 
 ## 六、kits 镜像同步
 
+### 0. 顺带修掉的包名口径（随包发布的那几处）
+
+全仓 grep `@jkudish/jev-mcp` 后，**会随 `npm publish` 发出去**的安装/导入口径全部改成本 fork 的 `@monsterbude/jev-mcp`：
+
+| 位置 | 改了什么 |
+| --- | --- |
+| `README.md` | 安装提示里的包名、`npx -y …`（5 处）、MCP 客户端配置示例（3 处）、`--http` 启动示例、Embedding 段的 `import … from`、`…/server` 别名、deep import 示例、`npm pack` 与 tarball 名、`Full instructions` 链接指向本 fork 仓库 |
+| `skills/jev/SKILL.md` | frontmatter 里 `args: ["-y", "@jkudish/jev-mcp"]` → `@monsterbude/jev-mcp`（**这段随包发布**，装上游原版就装不到 `jev_browse`） |
+| `src/server.ts` | 注释里给 embedder 的入口名 `@jkudish/jev-mcp/server` → `@monsterbude/jev-mcp/server`（这是**导入说明**，不是「内核与上游一致」的对比陈述） |
+| `.agents/skills/releasing/SKILL.md` | 发版手册里的包名（5 处）与仓库地址 → 本 fork。**这个文件不随 npm 包发布**，但它就是阶段二发版的操作手册，留着上游包名会发错包 |
+| `README.md` 顶部 fork 说明 | 原文写「内核与上游逐字一致（MIT，未改 `src/`）」—— 本 fork 新增了两个工具并搬动了校验函数，这句话已不成立，改为如实说明「除本 fork 新增的浏览器侧取样工具与随之而来的校验函数搬家外，判定内核未改」 |
+| `README.md` Embedding 段 | 「wired with all twelve」这类写死的工具个数改为不写死 |
+
+**故意保留**（说的是事实关系或历史，不是安装指令）：
+
+| 位置 | 为什么保留 |
+| --- | --- |
+| `local-shim/jev-shim.mjs:5` `// Contract source: @jkudish/jev-mcp/dist/provider.js + server.js validators.` | 协议确实抄自上游源码，改成 fork 名会变成假陈述 |
+| `CHANGELOG.md:133` 「Initial release, published to npm as `@jkudish/jev-mcp`」 | 上游 0.0.1 的历史记录 |
+| `README.md` 里指向上游 issue / PR / sponsor / `@jkudish/jev-agent-tools` / `@jkudish/jev-browser` 的链接 | 致谢与第三方依赖的出处 |
+| `package-lock.json` 根节点仍是 `@jkudish/jev-mcp` / `0.15.0` | 机器生成物；发版流程的 `npm install --package-lock-only` 会重写，手改只会搅动依赖元数据 |
+| `docs/browser-tools-report.md` 里出现的 `@jkudish/jev-mcp` | 是本报告在陈述「那条用例 import 上游包名」的证据与错误原文 |
+
 **shim 未改动，kits 镜像无需同步。**
 
 `local-shim/` 下本次只改了 `README.md`（新增环境变量表与通道协议、去写死个数）。逐文件 sha256 比对（本仓 vs kits 镜像，只读）：
@@ -283,6 +308,6 @@ kits 镜像里的 `scripts/README.md` 与本仓 `local-shim/README.md` 本来就
 2. **kits 仓的 `skills/jev-local-stack/references/operations.md` 工具目录表**需要阶段二同步（新增两行；计数改为脚本产出，不写死）。
 3. **`jev-exp-shim.py probe` 仍只覆盖 12 个判断工具**：`SAMPLES` 表没有 `jev_browse` / `jev_browse_batch`（加进去要改 shim，会牵动 kits 镜像同步，故本阶段不加）。取样工具的冒烟在 `examples/browse-live.mjs`（真机后端 + 本地无鉴权页 + 浏览器通道）。
 4. **静态取页不做 JS**：无通道时读不到渲染后的 DOM，style 也不是计算值。事实里标了 `source: "static_fetch"` 与说明，不冒充浏览器读数。
-5. **`skills/jev/SKILL.md` 仍写 `npx @jkudish/jev-mcp`**（上游包名）：本 fork 的 npm 包是 `@monsterbude/jev-mcp`。这是本阶段之前就有的滞后口径，不在本次范围内，未改。
+5. ~~**`skills/jev/SKILL.md` 仍写 `npx @jkudish/jev-mcp`**~~ —— **本阶段已修**（见 §六·0）：随包发布的安装口径全部改成本 fork 的包名。残留的一处是 `.agents/skills/releasing/SKILL.md` 里的**人工审批人称谓**（上游写「only Joey can approve」），本 fork 的审批流我没有事实依据，不改，留给阶段二按本机实际流程校准。
 6. **批量并发下的墙钟是 mock 后端测的**（每次请求固定 300 ms 延迟）：真机后端的并发收益需要阶段二在真实负载下再测一次。
 7. `npm test` 在并行跑 10 个测试文件时，`test/mock.test.mjs` 偶发 1–3 条超时型假红（换个文件单跑即绿，失败项每次不同）。本仓的最终全绿运行记录在上面；如需稳定复现，可加 `--test-concurrency=1`。

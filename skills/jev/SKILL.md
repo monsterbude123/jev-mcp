@@ -4,7 +4,7 @@ description: Conventions for the Jev judgment tools. Use when screening fetched 
 mcpServers:
   jev:
     command: npx
-    args: ["-y", "@jkudish/jev-mcp"]
+    args: ["-y", "@monsterbude/jev-mcp"]
     includeTools: ["jev_verify", "jev_screen", "jev_find", "jev_rerank", "jev_classify", "jev_decide", "jev_compare", "jev_extract", "jev_audit", "jev_review", "jev_gate", "jev_noul", "jev_browse", "jev_browse_batch"]
 ---
 
