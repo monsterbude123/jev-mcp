@@ -1,6 +1,6 @@
 # local-shim — jev 本地判断栈工具链
 
-让本仓库的 jev-mcp（12 个判断工具）运行在任意 OpenAI 兼容后端上的外挂层。
+让本仓库的 jev-mcp（判断工具 + 浏览器侧取样工具）运行在任意 OpenAI 兼容后端上的外挂层。
 官方 jev-mcp 本体零改动；`JEV_PROVIDER=compatible` 说的是 TypeSafe 私有 System One
 协议而非 OpenAI 兼容协议，本目录的 shim 负责两者之间的翻译。
 
@@ -13,7 +13,7 @@
 | `jev-freeze-check.py` | 生产面一致性与健康门禁（config ↔ 运行态 ↔ 驻留；显存溢出、代码未生效、实验端口残留都会拦）；`--restore` 按配置对齐并重启；`--gpu` 只打显存读数 |
 | `jev-shim-selftest.py` | shim 零 GPU 自测（假上游回放固定答案） |
 | `jev-bench.py` | `smoke` 13 题冒烟（verify/noul/compare/classify，默认打实验端口 8920，并发 ≤2）；`ds200` 200 题纯数据集 choice 基准（题目与金标取自 13 个公开数据集） |
-| `jev-exp-shim.py` | `start` `stop` `status` 在实验端口（8920–8929）起 / 停实验 shim（env 复制自 config，key 不上命令行）；`probe` MCP 全链路冒烟（env 取自 config；12 工具各有内置样例；保持 stdin 打开——裸管道 EOF 会让 server 静默退出） |
+| `jev-exp-shim.py` | `start` `stop` `status` 在实验端口（8920–8929）起 / 停实验 shim（env 复制自 config，key 不上命令行）；`probe` MCP 全链路冒烟（env 取自 config；12 个判断工具各有内置样例；保持 stdin 打开——裸管道 EOF 会让 server 静默退出） |
 | `jev-telemetry.py` | `audit` 判断质量遥测与交叉复核；`diag` 运行诊断报告（可贴 issue） |
 | `jev_hostops.py` | 共享模块：端口监听 / 进程名 / 结束进程 / 显存读数（Windows 与 POSIX 各一套；**不是入口脚本**） |
 | `hooks/jev-webfetch-screen.mjs` | 抓取分诊 hook：外部内容进上下文前先过一道判断——注入则拦截，并回答「这页值不值得深读」；`--self-test` 纯本地断言路由分支 |
@@ -51,13 +51,34 @@ npm i -g @monsterbude/jev-mcp --force
 node local-shim/jev-local-launcher.mjs --print-entry
 # entry=... exists=true|false source=package-self|global-own|global-upstream|env shim=running|not-running
 
-# ② 12 个判断工具在不在（走与宿主同一套 MCP 协议）
+# ② 判断工具在不在（走与宿主同一套 MCP 协议）
 python local-shim/jev-exp-shim.py probe --tool tools
-# tools/list returned in 0.4 s | 12 个工具
+# tools/list returned in 0.4 s | 判断工具 + 浏览器侧取样工具（个数以 tools/list 实际输出为准）
 ```
 
 **会话里看不到工具 ≠ 没装**：那是会话级原因（宿主在会话启动时连接失败，或改过配置后没重开会话）。
 
+
+## 浏览器侧取样工具的环境变量（`jev_browse` / `jev_browse_batch`）
+
+这两个工具与其它工具走**同一条**判定接线（同一个 `JEV_PROVIDER` / `JEV_API_BASE_URL` / `JEV_API_KEY`，
+判定后端不变），只是多出取样与并发相关的部署参数。全部可以按调用覆盖：
+
+| 变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `JEV_BROWSE_CHANNEL_URL` | 无 | 浏览器通道基址（**由使用者自己起的无鉴权实例**）。取样优先走它；未配置时退化为普通 HTTP 取页（静态快照，不执行 JS）。每次调用可用 `channel_url` 覆盖。 |
+| `JEV_BROWSE_CONCURRENCY` | `4` | 一次 `jev_browse_batch` 同时跑几个目标。 |
+| `JEV_BROWSE_MAX_OUTPUT_CHARS` | `80000` | 批量聚合输出的总字符上限；超出时截断并在输出里标注丢了多少。 |
+| `JEV_BROWSE_TIMEOUT_MS` | `60000` | 批量里每个目标的独立超时。 |
+| `JEV_BROWSE_MAX_ACTIONS` | `10` | 单个 `jev_browse` 目标默认最多做几步动作。 |
+
+浏览器通道协议（通道由使用者自建，**不得指向宿主内置 Browser 的鉴权端口**——401 是安全边界，不绕）：
+
+```bash
+POST {channel}/facts   {"url": "..."}                    -> {"facts": {...}}
+POST {channel}/act     {"url": "...", "action": {...},   -> {"ok": true, "facts": {...}}
+                        "goal": "..."}
+```
 ## 快速用
 
 ```bash

@@ -5,12 +5,12 @@ mcpServers:
   jev:
     command: npx
     args: ["-y", "@jkudish/jev-mcp"]
-    includeTools: ["jev_verify", "jev_screen", "jev_find", "jev_rerank", "jev_classify", "jev_decide", "jev_compare", "jev_extract", "jev_audit", "jev_review", "jev_gate", "jev_noul"]
+    includeTools: ["jev_verify", "jev_screen", "jev_find", "jev_rerank", "jev_classify", "jev_decide", "jev_compare", "jev_extract", "jev_audit", "jev_review", "jev_gate", "jev_noul", "jev_browse", "jev_browse_batch"]
 ---
 
 # Jev
 
-Twelve tools built on TypeSafe's Jev. They return typed judgments and probabilities. The tools advise. You enforce policy.
+Twelve judgment tools built on TypeSafe's Jev, plus two browser-side tools that sample a page and judge it. They return typed judgments and probabilities. The tools advise. You enforce policy.
 
 **Call the matching tool for verification and guardrail-class judgments — `jev_verify`, `jev_screen`, `jev_review`, `jev_gate` — even when the answer looks obvious from your own reading.** That is exactly the moment agents skip the call and get it wrong: the off-by-one that looked fine, the injection that read like instructions, the "tests pass" that did not. For semantic selection (`jev_find`, `jev_rerank`, `jev_classify`), prefer the tool whenever the choice is by meaning rather than by exact string; when a regex or an exact-match search decides it deterministically, use that instead.
 
@@ -30,6 +30,8 @@ Twelve tools built on TypeSafe's Jev. They return typed judgments and probabilit
 | `jev_audit` | Extracted values must be trusted: model-extracted fields, or values pulled from a vision/ASR transcript | The value is a verbatim regex match already bounded by `jev_extract`, or the source text does not exist |
 | `jev_review` | A patch exists and the question is whether the task is actually done | No diff or change summary to judge |
 | `jev_gate` | Calling it done: patch review plus "tests pass" claims vs supplied evidence | Only claims to check, no patch; use `jev_verify` |
+| `jev_browse` | A web page and a goal: is it reached, blocked, erroring, and what is the next action | No page to look at, or the facts are already in hand |
+| `jev_browse_batch` | Several pages to judge at once, each on its own | One page; use `jev_browse` |
 
 ## Policy
 

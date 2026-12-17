@@ -254,6 +254,43 @@ export function rerankByScore<T extends object>(candidates: T[], scores: number[
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Answer contracts shared by every tool
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Choice contract: exact candidate keys, finite [0,1] probabilities summing
+// to one within PROBABILITY_SUM_TOLERANCE, and a choice tied for the maximum
+// probability.
+export function validateChoiceAnswer(answer: unknown, expectedKeys: Iterable<string>): {
+  choice: string; probabilities: Record<string, number>; confidence: number | null;
+} | null {
+  if (!isRecord(answer) || typeof answer.choice !== "string" || !isRecord(answer.probabilities)) return null;
+  const expected = new Set(expectedKeys);
+  // Shape is enforced by the isRecord guards above and the finite [0,1] check below.
+  const probabilities = answer.probabilities as Record<string, number>;
+  const keys = Object.keys(probabilities);
+  const values = Object.values(probabilities);
+  if (
+    !expected.has(answer.choice) || keys.length !== expected.size ||
+    !keys.every((key) => expected.has(key)) ||
+    !values.every((p) => typeof p === "number" && Number.isFinite(p) && p >= 0 && p <= 1) ||
+    Math.abs(values.reduce((a, b) => a + b, 0) - 1) > PROBABILITY_SUM_TOLERANCE ||
+    probabilities[answer.choice] < Math.max(...values) - 1e-9
+  ) return null;
+  const confidence =
+    typeof answer.confidence === "number" && Number.isFinite(answer.confidence) && answer.confidence >= 0 && answer.confidence <= 1
+      ? answer.confidence
+      : null;
+  return { choice: answer.choice, probabilities, confidence };
+}
+
+// Noul contract: a finite probability in [0,1].
+export function validateNoulAnswer(answer: unknown): number | null {
+  const a = answer as { noul?: unknown } | null | undefined;
+  if (!a || typeof a.noul !== "number" || !Number.isFinite(a.noul) || a.noul < 0 || a.noul > 1) return null;
+  return a.noul;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Patch review and completion gate (jev_review / jev_gate)
 // Question design adapted from burnigtm/jev-mcp (MIT) via PR #2 by rimusz;
 // thresholds are parameters and arithmetic stays here.

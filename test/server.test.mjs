@@ -13,7 +13,7 @@ const rootEntry = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 // Exit codes distinguish failures inside the child so the assertion message
 // names the defect, not just "child failed".
 const CHILD_PROGRAM = `
-  for (const spec of ["@jkudish/jev-mcp", "@jkudish/jev-mcp/server"]) {
+  for (const spec of ["@monsterbude/jev-mcp", "@monsterbude/jev-mcp/server"]) {
     const m = await import(spec);
     if (typeof m.createServer !== "function") process.exit(2);
     if (typeof m.MODEL !== "string" || !m.MODEL) process.exit(3);

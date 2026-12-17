@@ -80,6 +80,8 @@ import {
   truncate,
   verifyAction,
   VERIFY_CLAIM_CRITERIA,
+  validateChoiceAnswer,
+  validateNoulAnswer,
   worstAction,
 } from "./lib.js";
 
@@ -113,6 +115,15 @@ export function createServer(): McpServer {
 }
 
 import { askJev as askProvider } from "./provider.js";
+import {
+  DEFAULT_BROWSE_CONCURRENCY,
+  DEFAULT_BROWSE_MAX_OUTPUT_CHARS,
+  DEFAULT_BROWSE_TIMEOUT_MS,
+  MAX_BROWSE_ACTIONS,
+  MAX_BROWSE_TARGETS,
+  runBrowse,
+  runBrowseBatch,
+} from "./browse.js";
 
 async function askJev(state: unknown, questions: Record<string, unknown>, signal?: AbortSignal) {
   const result = await askProvider(state, questions, MODEL, signal);
@@ -1606,39 +1617,6 @@ function validateScoreAnswer(answer: unknown): {
   return { score: a.score, confidence, probabilities };
 }
 
-// Choice contract: exact candidate keys, finite [0,1] probabilities summing
-// to one within PROBABILITY_SUM_TOLERANCE, and a choice tied for the maximum
-// probability.
-function validateChoiceAnswer(answer: unknown, expectedKeys: Iterable<string>): {
-  choice: string; probabilities: Record<string, number>; confidence: number | null;
-} | null {
-  if (!isRecord(answer) || typeof answer.choice !== "string" || !isRecord(answer.probabilities)) return null;
-  const expected = new Set(expectedKeys);
-  // Shape is enforced by the isRecord guards above and the finite [0,1] check below.
-  const probabilities = answer.probabilities as Record<string, number>;
-  const keys = Object.keys(probabilities);
-  const values = Object.values(probabilities);
-  if (
-    !expected.has(answer.choice) || keys.length !== expected.size ||
-    !keys.every((key) => expected.has(key)) ||
-    !values.every((p) => typeof p === "number" && Number.isFinite(p) && p >= 0 && p <= 1) ||
-    Math.abs(values.reduce((a, b) => a + b, 0) - 1) > PROBABILITY_SUM_TOLERANCE ||
-    probabilities[answer.choice] < Math.max(...values) - 1e-9
-  ) return null;
-  const confidence =
-    typeof answer.confidence === "number" && Number.isFinite(answer.confidence) && answer.confidence >= 0 && answer.confidence <= 1
-      ? answer.confidence
-      : null;
-  return { choice: answer.choice, probabilities, confidence };
-}
-
-// Noul contract: a finite probability in [0,1].
-function validateNoulAnswer(answer: unknown): number | null {
-  const a = answer as { noul?: unknown } | null | undefined;
-  if (!a || typeof a.noul !== "number" || !Number.isFinite(a.noul) || a.noul < 0 || a.noul > 1) return null;
-  return a.noul;
-}
-
 // Shared projection of the patch-review half. Unknown confidence counts as
 // zero: a rubric the model was not confident about cannot support auto.
 function projectReviewHalf(
@@ -2145,6 +2123,136 @@ tools.registerTool(
       verification,
       usage,
     });
+  },
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// jev_browse / jev_browse_batch
+// ─────────────────────────────────────────────────────────────────────────────
+const browseFactsSchema = z
+  .object({
+    url: z.string().optional().describe("The URL these facts came from."),
+    title: z.string().optional().describe("Page title."),
+    headings: z.array(z.string()).optional().describe("Visible headings."),
+    texts: z.array(z.string()).optional().describe("Visible text lines."),
+    controls: z
+      .array(
+        z
+          .object({
+            id: z.string().optional().describe("Stable id of the control."),
+            tag: z.string().optional().describe("Element tag, e.g. input or button."),
+            type: z.string().optional().describe("Input type or control kind."),
+            label: z.string().optional().describe("Human readable label."),
+            name: z.string().optional().describe("Form field name."),
+            placeholder: z.string().optional().describe("Placeholder text."),
+            fillable: z.boolean().optional().describe("Whether a literal value may be typed into it."),
+          })
+          .strict(),
+      )
+      .optional()
+      .describe("Interactive elements on the page."),
+    links: z
+      .array(z.object({ id: z.string().optional(), text: z.string().optional(), href: z.string().optional() }).strict())
+      .optional()
+      .describe("Links on the page."),
+    styles: z.record(z.string(), z.string()).optional().describe("Style values by element id."),
+    notes: z.array(z.string()).optional().describe("Free-form notes about the sampling."),
+  })
+  .strict()
+  .describe("Page facts the caller already sampled; skips sampling entirely.");
+
+const browseTargetShape = {
+  url: z.string().min(1).describe("http(s) URL to open."),
+  goal: z.string().min(1).describe("One sentence: what this step must achieve on the page."),
+  values: z
+    .record(z.string(), z.string())
+    .optional()
+    .describe("Literal texts the page may need, keyed by id (for example {\"text\": \"milk\"})."),
+  max_actions: z.number().int().min(1).max(MAX_BROWSE_ACTIONS).optional().describe("Maximum actions to take. Default 10."),
+  allow_irreversible: z
+    .boolean()
+    .optional()
+    .describe(
+      "Allow an action judged destructive to run when its safety probability still reaches 0.8. Default false: destructive actions are held for confirmation.",
+    ),
+  facts: browseFactsSchema.optional(),
+  channel_url: z
+    .string()
+    .optional()
+    .describe("Browser channel base URL (a no-auth instance the caller controls). Overrides JEV_BROWSE_CHANNEL_URL."),
+};
+
+tools.registerTool(
+  "jev_browse",
+  {
+    title: "Open a page, read facts, and judge whether the goal is reached",
+    description:
+      "Browser-side sampling plus judgment in one call: open the URL, read page facts back, and ask Jev several questions at once — " +
+      "done? blocked? error? which control to use next (choice)? which literal value to type (choice)? what kind of action is next " +
+      "(choice: read | write | network | destructive) and does it have irreversible consequences? Every question comes back with its " +
+      "probability distribution, not only the winner. Any write action is gated first by a safety judgment (safe) plus an action-kind " +
+      "judgment: a safety probability below 0.8, or a destructive kind, means the action is NOT executed and the call returns " +
+      "needs_confirmation with the reason; read actions are never gated. Sampling uses a browser channel when one is configured " +
+      "(JEV_BROWSE_CHANNEL_URL or channel_url), otherwise caller-supplied facts, otherwise a plain HTTP fetch of the URL (a static " +
+      "snapshot, no JavaScript). With no channel the call still works: it returns the proposed action instead of executing it.",
+    inputSchema: strictShape(browseTargetShape),
+  },
+  async ({ url, goal, values, max_actions, allow_irreversible, facts, channel_url }, ctx) => {
+    return text(
+      await runBrowse(
+        { url, goal, values, max_actions, allow_irreversible, facts, channel_url },
+        { ask: askJev, signal: ctx.mcpReq.signal },
+      ),
+    );
+  },
+);
+
+tools.registerTool(
+  "jev_browse_batch",
+  {
+    title: "Browse many pages in parallel and judge each one",
+    description:
+      "Run several jev_browse targets with server-side concurrency: one page per judgment state, one deadline per target, and an " +
+      "aggregate character budget. Each target is judged on its own (done? blocked? error? next control? next value? next action kind?) " +
+      "and every write action is gated the same way as in jev_browse. The aggregate output carries a truncation marker that says how " +
+      "many characters were dropped when the budget was exceeded.",
+    inputSchema: strictShape({
+      targets: z
+        .array(z.object(browseTargetShape).strict())
+        .min(1)
+        .max(MAX_BROWSE_TARGETS)
+        .describe("Targets to browse. Up to " + MAX_BROWSE_TARGETS + " per call."),
+      concurrency: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_BROWSE_TARGETS)
+        .optional()
+        .describe("How many targets run at the same time. Default " + DEFAULT_BROWSE_CONCURRENCY + "."),
+      max_output_chars: z
+        .number()
+        .int()
+        .min(500)
+        .optional()
+        .describe("Total character budget for the aggregate output. Default " + DEFAULT_BROWSE_MAX_OUTPUT_CHARS + "."),
+      timeout_ms: z
+        .number()
+        .int()
+        .min(1000)
+        .optional()
+        .describe("Deadline per target. Default " + DEFAULT_BROWSE_TIMEOUT_MS + "."),
+    }),
+  },
+  async ({ targets, concurrency, max_output_chars, timeout_ms }, ctx) => {
+    return text(
+      await runBrowseBatch(targets, {
+        ask: askJev,
+        signal: ctx.mcpReq.signal,
+        concurrency,
+        max_output_chars,
+        timeout_ms,
+      }),
+    );
   },
 );
 

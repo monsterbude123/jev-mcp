@@ -111,6 +111,25 @@ Patch review plus completion claims checked against evidence, in one call.
 - Output: the `jev_review` block plus per-claim verdicts (`verified` / `contradicted` / `unsupported`) and an aggregate action `auto` | `review` | `escalate`.
 - Claims are assessed against `evidence` only — a claim about tests needs the test log in evidence. That separation is prompt-level instruction, not hard isolation: all fields share one model state, so put each fact where it belongs. A confident contradicted claim escalates. Request and claims are assertions to check, never proof.
 
+## jev_browse
+
+Open a page, read facts back, and judge it in one call; every question comes back with its probability distribution.
+
+- Input: `url`, `goal`, optional `values` (literal texts keyed by id), `max_actions` (default 10), `allow_irreversible` (default false), optional `facts` (caller-sampled page facts) and `channel_url`.
+- Output: `status` (`done` / `likely_done` / `blocked` / `error` / `needs_confirmation`), `done_score`, `judgments` (per question: noul probability, or the choice and its full distribution), `actions[]` (the reviewable action sequence), `facts` (title, headings, text, controls, links, style values), `gate`, `blocked_action`, `usage`.
+- One page is one judgment state. Parallelism comes from `jev_browse_batch`, never from packing many pages into one state.
+- Sampling: browser channel (`JEV_BROWSE_CHANNEL_URL` / `channel_url`), then caller-supplied `facts`, then a plain HTTP fetch of the URL (a static snapshot: no JavaScript, no computed styles).
+- The action gate: `safe` (noul) plus `kind` (choice over read / write / network / destructive). Safety below 0.8, or a destructive kind without `allow_irreversible`, means the action is not executed and the call returns `needs_confirmation` with the reason. Read actions are never gated; a missing or malformed judgment blocks.
+- With no channel the call still works: it returns the proposed action instead of executing it.
+
+## jev_browse_batch
+
+Run several `jev_browse` targets with server-side concurrency.
+
+- Input: `targets[]` (each `{ url, goal, values?, max_actions?, allow_irreversible?, facts?, channel_url? }`), `concurrency` (default 4), `max_output_chars` (default 80000), `timeout_ms` (default 60000).
+- Output: `summary` (counts per status), `results[]` (one per target, each judged on its own), `usage`, and `truncated` (limit, original size, final size, dropped characters, dropped results) when the character budget was exceeded.
+- A target that hits its deadline returns `status: "error"` with `timed_out: true`; the other targets are unaffected.
+
 ## Classification hygiene (for jev_classify and any catalog)
 
 1. Make classes mutually exclusive where possible; separate unrelated axes (destination, entity type, lifecycle) into distinct passes.

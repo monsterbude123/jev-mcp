@@ -14,7 +14,7 @@
 
 Fast, cheap, typed judgments from TypeSafe's Jev model, as MCP tools.
 
-Give your agent twelve judgment tools:
+Give your agent twelve judgment tools, plus two browser-side tools:
 
 - `jev_verify` checks claims against evidence.
 - `jev_screen` judges content before it enters context.
@@ -28,6 +28,8 @@ Give your agent twelve judgment tools:
 - `jev_audit` audits extracted values against their source before they are trusted.
 - `jev_review` scores a proposed diff before the task is called done.
 - `jev_gate` reviews a patch and verifies completion claims in one call.
+- `jev_browse` opens a page, reads facts back, and judges the goal, the blocker, and the next action in one call.
+- `jev_browse_batch` runs many such page judgments in parallel and reports them under one character budget.
 
 Each judgment comes back typed: probabilities, and for most tools a confidence score, in roughly 150 to 500 ms, for a fraction of a cent. The cheap mechanical checks agents otherwise skip, because a frontier model is too slow to run on every page, claim, or candidate list.
 
@@ -652,6 +654,81 @@ The completion gate: the same patch review as `jev_review`, plus your completion
 
 <sub>Adapted from [burnigtm/jev-mcp](https://github.com/burnigtm/jev-mcp) (MIT), via [PR #2](https://github.com/jkudish/jev-mcp/pull/2) by rimusz.</sub>
 
+### jev_browse
+
+Open a page, read facts back, and judge it in one call. The tool asks several questions at once and returns the probability distribution for every one of them, not only the winner: is the goal done, is something blocking, is there an error, which control to use next, which literal value to type, and what kind of action comes next. Any write action passes a safety gate first: a safety probability below `0.8`, or an action kind of `destructive`, means the action is **not** executed and the call comes back `needs_confirmation` with the reason.
+
+```jsonc
+// arguments
+{
+  "url": "http://127.0.0.1:8080/checkout",
+  "goal": "the milk is in the cart",
+  "values": { "text": "milk" },
+  "max_actions": 10,
+  "allow_irreversible": false
+}
+```
+
+```jsonc
+// live result, abridged
+{
+  "tool": "jev_browse",
+  "status": "needs_confirmation",
+  "done_score": 0.05,
+  "judgments": {
+    "done": { "type": "noul", "probability": 0.05 },
+    "next_element": { "type": "choice", "choice": "ctl0", "probabilities": { "ctl0": 0.9, "ctl1": 0.05, "none": 0.05 } },
+    "next_action_kind": { "type": "choice", "choice": "destructive", "probabilities": { "read": 0.02, "write": 0.03, "network": 0.05, "destructive": 0.9 } }
+  },
+  "actions": [
+    { "step": 1, "action": "judge", "executed": true, "questions": ["done", "blocked", "error", "next_element", "next_action_kind", "next_action_irreversible"] },
+    { "step": 1, "action": "gate", "executed": true, "safe": 0.95, "kind": "destructive", "blocked": true }
+  ],
+  "gate": { "safe": 0.95, "kind": "destructive", "threshold": 0.8, "blocked": true, "reason": "the action was judged destructive and allow_irreversible is false" },
+  "blocked_action": { "type": "click", "target": "ctl1", "reason": "the action was judged destructive and allow_irreversible is false" }
+}
+```
+
+- **Status** is one of `done`, `likely_done`, `blocked`, `error`, `needs_confirmation`. `done_score` is the probability that the goal is already reached.
+- **Sampling** has three sources, in order: a browser channel (`JEV_BROWSE_CHANNEL_URL`, or `channel_url` per call), facts the caller already sampled (`facts`), then a plain HTTP fetch of the URL. The plain fetch is a static snapshot: no JavaScript runs and no style is computed, and the facts say so.
+- **Browser channel** is an HTTP endpoint the caller controls, with no authentication: `POST {channel}/facts` with `{ "url": "..." }` returns `{ "facts": { ... } }`, and `POST {channel}/act` with `{ "url", "action", "goal" }` returns `{ "ok": true, "facts": { ... } }`. Point it at a bridge over the host browser tools (or any local instance) — this package ships no browser driver.
+- **The gate** judges the concrete action: `safe` is a noul question, `kind` a choice over `read`, `write`, `network`, `destructive`. Read actions are never gated. A missing or malformed judgment blocks the action.
+- **`allow_irreversible`** (default `false`) lifts the destructive hold for an action whose safety probability still reaches `0.8`. The `0.8` safety threshold itself always holds.
+- **One page is one judgment state.** Parallelism comes from `jev_browse_batch`, never from packing many pages into one state.
+- With no channel the call still works: it returns the proposed action instead of executing it.
+
+### jev_browse_batch
+
+Run several `jev_browse` targets with server-side concurrency: one page per judgment state, one deadline per target, and one character budget for the aggregate output. Every target is judged on its own and every write action is gated the same way as in `jev_browse`.
+
+```jsonc
+// arguments
+{
+  "targets": [
+    { "url": "http://127.0.0.1:8080/checkout", "goal": "the milk is in the cart" },
+    { "url": "http://127.0.0.1:8080/cart", "goal": "the cart has two items" }
+  ],
+  "concurrency": 4,
+  "max_output_chars": 80000,
+  "timeout_ms": 60000
+}
+```
+
+```jsonc
+// live result, abridged
+{
+  "tool": "jev_browse_batch",
+  "concurrency": 4,
+  "summary": { "targets": 2, "done": 1, "likely_done": 0, "blocked": 0, "error": 0, "needs_confirmation": 1, "returned": 2, "dropped_results": 0 },
+  "results": [ { "tool": "jev_browse", "status": "done", "done_score": 0.93 } ],
+  "truncated": { "limit_chars": 80000, "original_chars": 4210, "final_chars": 4210, "dropped_chars": 0, "strategies": [], "dropped_results": 0 }
+}
+```
+
+- `concurrency` defaults to `4`, `max_output_chars` to `80000`, `timeout_ms` to `60000`; the env vars `JEV_BROWSE_CONCURRENCY`, `JEV_BROWSE_MAX_OUTPUT_CHARS`, and `JEV_BROWSE_TIMEOUT_MS` set the deployment defaults.
+- When the aggregate output exceeds the budget it is shrunk in steps (page text, then page details, then distributions, then everything but the verdict) and the `truncated` block says the limit, the original size, the final size, and how much was dropped.
+- A target that hits its deadline comes back with `status: "error"` and `timed_out: true`; the other targets are unaffected.
+
 ## When to call which tool
 
 - `jev_verify`: one or more claims against evidence you already have.
@@ -666,6 +743,8 @@ The completion gate: the same patch review as `jev_review`, plus your completion
 - `jev_audit`: extracted values (from a document, or a vision/ASR transcript) before they are trusted.
 - `jev_review`: score a proposed diff before calling the task done.
 - `jev_gate`: that same review plus completion claims checked against evidence.
+- `jev_browse`: a web page, a goal, and whether it is reached, blocked, or erroring — with the next action judged before it runs.
+- `jev_browse_batch`: several pages at once, each judged on its own, aggregated under one output budget.
 
 ## Combining the tools: task routing
 
@@ -777,6 +856,11 @@ The built-ins stay limited to major providers. The no-code extension path here i
 | `JEV_MCP_MAX_ATTEMPTS` | `3` | Total attempts per request (clamped 1..6) on the fetch-based transports; retries happen only on 408, 409, 429, and 500 through 599. |
 | `JEV_OPENROUTER_BASE_URL` | `https://openrouter.ai/api` | Override the OpenRouter API root (the `/alpha/decisions` path is appended; a trailing slash is tolerated). |
 | `JEV_CLOUDFLARE_BASE_URL` | `https://api.cloudflare.com/client/v4` | Override the Cloudflare API root (`/accounts/<id>/ai/run` is appended; a trailing slash is tolerated). |
+| `JEV_BROWSE_CHANNEL_URL` | none | Base URL of a browser channel the caller controls (a no-auth local instance). `channel_url` overrides it per call. |
+| `JEV_BROWSE_CONCURRENCY` | `4` | How many `jev_browse` targets run at the same time in one `jev_browse_batch` call. |
+| `JEV_BROWSE_MAX_OUTPUT_CHARS` | `80000` | Total character budget for one batch's aggregate output; the output reports how much was dropped. |
+| `JEV_BROWSE_TIMEOUT_MS` | `60000` | Deadline per batch target. |
+| `JEV_BROWSE_MAX_ACTIONS` | `10` | Default number of actions one `jev_browse` target may take. |
 
 ### Transport resilience
 
