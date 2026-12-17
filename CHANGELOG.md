@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.0-fork.10
 
 - Added `jev_browse`: browser-side sampling plus judgment in one call — open a page, read facts back, and ask several questions at once (done? blocked? error? which control next? which value to type? what kind of action next?), every one of them answered with its probability distribution. Any write action passes a safety gate first (`safe` plus `kind` over read / write / network / destructive): a safety probability below 0.8, or a destructive kind without `allow_irreversible`, means the action is not executed and the call returns `needs_confirmation` with the reason.
 - Added `jev_browse_batch`: the same judgment for several targets with server-side concurrency, one judgment state and one deadline per target, and a total character budget for the aggregate output.
